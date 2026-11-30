@@ -110,11 +110,9 @@ def season_state(r) -> str:
     return "not met" if r.days_evaluated else "not evaluated"
 
 
-SHADE = "#e3e6ea"  # days the daily job did not run, worked out afterwards
-
-
 def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None) -> Path:
-    """history: days worked out afterwards (monitoring/backfill.py), drawn on shaded days."""
+    """history: days the job did not run, calculated later (monitoring/backfill.py); drawn like
+    the record's days, and named in the caption (render)."""
     later = history is not None and len(history) > 0
     both = pd.concat([history, season]) if later else season
     s = both.assign(c=closeness(both))
@@ -122,10 +120,6 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
     # every calendar day, so a day with no reading breaks the line instead of being bridged
     daily = daily.reindex(pd.date_range(daily.index.min(), daily.index.max(), freq="D"))
     fig, ax = plt.subplots(figsize=(8, 3.6), dpi=150)
-    if later:
-        half = pd.Timedelta(hours=12)
-        for d in pd.to_datetime(history.issue_date.unique()):
-            ax.axvspan(d - half, d + half, color=SHADE, lw=0, zorder=0)
     for z in zones():
         label = ZONE_LABEL[z]
         if z in daily:
@@ -143,8 +137,6 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
             over = daily[z] >= 1
             if partner and over.any():  # a reading at its threshold is never drawn pale
                 ax.plot(daily.index[over], daily[z][over] * 100, "o", color=ZONE_COLOR[z], ms=3.5)
-    if later:
-        ax.fill_between([], [], color=SHADE, label="worked out afterwards")  # legend entry only
     year = pd.Timestamp(season.issue_date.max()).year
     lo, hi = pd.Timestamp(year, 10, 1), pd.Timestamp(year, 12, 31)
     ax.set_xlim(lo, hi)
@@ -158,15 +150,7 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
     ax.set_ylabel("closest reading, % of threshold", fontsize=8)
     ax.tick_params(labelsize=8)
     ax.spines[["top", "right"]].set_visible(False)
-    ax.legend(
-        fontsize=7,
-        frameon=False,
-        ncol=5 if later else 4,  # one row: the legend fills column by column
-        columnspacing=1.2,
-        handlelength=1.6,
-        loc="upper left",
-        bbox_to_anchor=(0, -0.12),
-    )
+    ax.legend(fontsize=7, frameon=False, ncol=4, loc="upper left", bbox_to_anchor=(0, -0.12))
     ax.set_title(
         "Each zone's closest reading to its threshold, by issue day",
         fontsize=10,
@@ -350,6 +334,28 @@ def _shown(z: str, state: str) -> str:
     return state
 
 
+def _days_text(days: pd.Series) -> str:
+    """Issue days in words, consecutive days as one run: '1 to 23 November and 5 December'."""
+    ds = sorted(pd.to_datetime(days.unique()))
+    runs = [[ds[0], ds[0]]]
+    for d in ds[1:]:
+        if d - runs[-1][1] == pd.Timedelta(days=1):
+            runs[-1][1] = d
+        else:
+            runs.append([d, d])
+
+    def one(a: pd.Timestamp, b: pd.Timestamp) -> str:
+        if a == b:
+            return f"{a.day} {a:%B}"
+        return (
+            f"{a.day} to {b.day} {b:%B}"
+            if a.month == b.month
+            else f"{a.day} {a:%B} to {b.day} {b:%B}"
+        )
+
+    return _and([one(a, b) for a, b in runs])
+
+
 def _table(head: list[str], body: str) -> str:
     th = "".join(f"<th style='{_TH}'>{h}</th>" for h in head)
     return f"<table cellpadding='0' cellspacing='0' style='{_TABLE}'><tr>{th}</tr>{body}</table>"
@@ -419,8 +425,8 @@ def render(
     version_note: str = "",
     history: pd.DataFrame | None = None,
 ) -> tuple[str, str]:
-    """history (chart only): days the job did not run, worked out afterwards; they stay out of
-    the season table and the run count."""
+    """history (chart only): days the job did not run, calculated later; they stay out of the
+    season table and the run count, and the caption names them."""
     issue = pd.Timestamp(day.issue_date.iloc[0])
     zmet = [z for z in zones() if day[day.zone == z].met.eq(True).any()]
     zgap = [z for z in zones() if z not in zmet and day[day.zone == z].met.isna().any()]
@@ -444,8 +450,9 @@ def render(
     paler = " The paler lines are the zones shown for information." if PARTNER_LED else ""
     if history is not None and len(history):
         paler += (
-            " The shaded days are days the daily job did not run. Their readings were worked"
-            " out afterwards from archived data and are not counted in the season table."
+            f" The readings for {_days_text(history.issue_date)} were calculated later from"
+            " archived data (the daily job did not run on those days) and are not counted in"
+            " the season table."
         )
     body = f"""
 <p style='font-size:16px'><b>{head}</b> for the forecasts issued on {issue.day} {issue:%B %Y}.</p>

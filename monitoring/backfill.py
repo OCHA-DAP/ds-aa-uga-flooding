@@ -5,7 +5,8 @@
 The day is evaluated with the current code on the archived products, as monitoring/run.py does
 (CPC soil moisture of the day before the issue; every Lake Kyoga pass up to the issue day). It is
 stored under private/monitoring/backfill/, apart from the operational record: the email draws it
-on the chart, shaded, and leaves it out of the season table and the day counts.
+on the chart, names its days in the caption, and leaves it out of the season table and the day
+counts.
 
 One issue day per process: for a past issue the GloFAS wait runs from the process start
 (run.PAST_ISSUE_WAIT, 3 h), so a long loop in one process would run out of time on its later days.

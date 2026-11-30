@@ -39,7 +39,7 @@ from src.zones import load_adm2
 GLOFAS_CACHE = ROOT / "data" / "glofas" / "raw" / "forecast_monitoring"
 OUT = f"{PROJECT_PREFIX}/private/monitoring"  # operational record, written by daily.py
 REPLAY = f"{OUT}/replay"
-BACKFILL = f"{OUT}/backfill"  # days the job did not run, worked out afterwards (backfill.py)
+BACKFILL = f"{OUT}/backfill"  # days the job did not run, calculated later (backfill.py)
 SEASON_MONTHS = (10, 11, 12)
 ZONE_ORDER = ("teso_kyoga", "elgon", "karamoja", "adjumani")
 
@@ -387,7 +387,7 @@ def main(start: str, end: str | None = None) -> None:
 
 
 def backfilled(season: pd.DataFrame) -> pd.DataFrame | None:
-    """Days worked out afterwards (monitoring/backfill.py) that the operational record does not
+    """Days calculated later (monitoring/backfill.py) that the operational record does not
     hold, up to its last day: the email draws them on its chart only."""
     last = pd.Timestamp(season.issue_date.max())
     blob = f"{BACKFILL}/season/{last.year}.parquet"

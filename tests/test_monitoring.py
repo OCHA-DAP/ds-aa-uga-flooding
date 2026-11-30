@@ -958,7 +958,7 @@ def history_days(*days: str, met_on: str | None = None) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)
 
 
-def test_chart_shades_backfilled_days_and_draws_their_readings(monkeypatch, tmp_path):
+def test_chart_draws_backfilled_days_like_the_record(monkeypatch, tmp_path):
     day = day_table(
         {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
     )
@@ -966,16 +966,11 @@ def test_chart_shades_backfilled_days_and_draws_their_readings(monkeypatch, tmp_
     monkeypatch.setattr(notify.plt, "close", figs.append)
     notify.chart(day, tmp_path / "a.png")
     notify.chart(day, tmp_path / "b.png", history_days("2026-11-17", "2026-11-18"))
-    plain, shaded = (f.axes[0] for f in figs)
-    assert len(plain.patches) == 0 and "worked out afterwards" not in [
-        t.get_text() for t in plain.get_legend().get_texts()
-    ]
-    spans = [p for p in shaded.patches if p.get_facecolor()[:3] != (1.0, 1.0, 1.0)]
-    assert len(spans) == 2  # one per backfilled day
-    assert "worked out afterwards" in [t.get_text() for t in shaded.get_legend().get_texts()]
-    k = next(ln for ln in shaded.get_lines() if ln.get_label() == "Karamoja")
+    plain, both = (f.axes[0] for f in figs)
+    k = next(ln for ln in both.get_lines() if ln.get_label() == "Karamoja")
     assert list(k.get_ydata()) == [80.0, 80.0, 50.0]  # the two backfilled days, then the record
-    assert shaded.get_legend().get_texts()[-1].get_text() == "worked out afterwards"
+    legend = [[t.get_text() for t in a.get_legend().get_texts()] for a in (plain, both)]
+    assert legend[0] == legend[1] and len(both.patches) == 0  # no extra entry, no shading
 
 
 def test_chart_breaks_the_line_on_a_day_with_no_reading(monkeypatch, tmp_path):
@@ -998,7 +993,8 @@ def test_backfilled_days_are_on_the_chart_only(monkeypatch):
     subject, body = notify.render(day, day, "chart.png", history=history)
     plain_subject, without = notify.render(day, day, "chart.png")
     assert "1 daily run since\n19 November" in body and "1 daily run since\n19 November" in without
-    assert "shaded days" in body and "shaded days" not in without
+    assert "readings for 17 to 18 November were calculated later" in body
+    assert "calculated later" not in without
     assert subject == plain_subject  # a met backfilled day is not today's headline
     assert notify.season_html(day) in body and "first met" not in body
 
@@ -1041,12 +1037,12 @@ def test_send_puts_the_backfilled_days_on_the_chart(monkeypatch, fake_listmonk):
     real = notify.chart
     monkeypatch.setattr(notify, "chart", lambda s, p, h=None: seen.append(h) or real(s, p, h))
     out = notify.send(day, day, history=history)
-    assert seen[0] is history and "shaded days" in Path(out["html"]).read_text()
+    assert seen[0] is history and "calculated later" in Path(out["html"]).read_text()
     monkeypatch.setenv("DRY_RUN", "false")
     monkeypatch.setenv("TEST_EMAIL", "true")
     monkeypatch.delenv("LISTMONK_LIST_ID", raising=False)
     notify.send(day, day, history=history)  # the path the job takes
-    assert seen[1] is history and "shaded days" in fake_listmonk.last_body
+    assert seen[1] is history and "calculated later" in fake_listmonk.last_body
 
 
 @pytest.fixture
@@ -1136,3 +1132,11 @@ def test_backfill_refuses_a_future_day_and_stores_no_day_with_gaps(monkeypatch, 
     with pytest.raises(SystemExit, match="not fully evaluated"):
         backfill.main("2026-11-18")
     assert backfill_run == []
+
+
+def test_backfilled_days_in_words():
+    days = pd.Series(pd.to_datetime(["2026-11-01", "2026-11-02", "2026-11-23", "2026-12-05"]))
+    assert notify._days_text(days) == "1 to 2 November, 23 November and 5 December"
+    days = pd.Series(pd.to_datetime(["2026-10-30", "2026-10-31", "2026-11-01"]))
+    assert notify._days_text(days) == "30 October to 1 November"
+    assert notify._days_text(pd.Series(pd.to_datetime(["2026-11-17"]))) == "17 November"

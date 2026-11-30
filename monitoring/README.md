@@ -33,8 +33,8 @@ uv run python monitoring/backfill.py 2026-11-17             # a day the job did 
 ```
 
 `backfill.py` works out one issue day the daily job did not run (one day per process; it
-refuses a day the job ran, and today or later). The email draws those days on its chart, shaded,
-and leaves them out of the season table and the run count. A day with any trigger not evaluated is
+refuses a day the job ran, and today or later). The email draws those days on its chart like the
+others, names them in the chart caption, and leaves them out of the season table and the run count. A day with any trigger not evaluated is
 not stored; if a product is missing from the archive for good, that day stays a break in the chart.
 
 `daily.py` flags: `DRY_RUN` (default true: render to `monitoring/out/`, send and write nothing),
@@ -47,7 +47,7 @@ when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45).
 - `private/monitoring/season/{year}.parquet`, `{year}_zones.parquet`: the season so far
 - `private/monitoring/sent/{issue}.json`: a live email went out for that issue
 - `private/monitoring/replay/`: replays (`run.py`), kept apart from the operational record
-- `private/monitoring/backfill/`: days the job did not run, worked out afterwards (`backfill.py`); chart only
+- `private/monitoring/backfill/`: days the job did not run, calculated later (`backfill.py`); chart only
 - `monitoring/static/teso_units.parquet`, `monitoring/config/thresholds.csv`,
   `private/monitoring/elgon_t2_cells.parquet`: fixed inputs
 
