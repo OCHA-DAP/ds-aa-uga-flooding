@@ -119,12 +119,13 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
     both = pd.concat([history, season]) if later else season
     s = both.assign(c=closeness(both))
     daily = s.groupby(["issue_date", "zone"]).c.max().unstack("zone")
+    # every calendar day, so a day with no reading breaks the line instead of being bridged
+    daily = daily.reindex(pd.date_range(daily.index.min(), daily.index.max(), freq="D"))
     fig, ax = plt.subplots(figsize=(8, 3.6), dpi=150)
     if later:
         half = pd.Timedelta(hours=12)
         for d in pd.to_datetime(history.issue_date.unique()):
             ax.axvspan(d - half, d + half, color=SHADE, lw=0, zorder=0)
-        ax.fill_between([], [], color=SHADE, label="worked out afterwards")  # legend entry only
     for z in zones():
         label = ZONE_LABEL[z]
         if z in daily:
@@ -142,6 +143,8 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
             over = daily[z] >= 1
             if partner and over.any():  # a reading at its threshold is never drawn pale
                 ax.plot(daily.index[over], daily[z][over] * 100, "o", color=ZONE_COLOR[z], ms=3.5)
+    if later:
+        ax.fill_between([], [], color=SHADE, label="worked out afterwards")  # legend entry only
     year = pd.Timestamp(season.issue_date.max()).year
     lo, hi = pd.Timestamp(year, 10, 1), pd.Timestamp(year, 12, 31)
     ax.set_xlim(lo, hi)
@@ -155,7 +158,15 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
     ax.set_ylabel("closest reading, % of threshold", fontsize=8)
     ax.tick_params(labelsize=8)
     ax.spines[["top", "right"]].set_visible(False)
-    ax.legend(fontsize=7, frameon=False, ncol=4, loc="upper left", bbox_to_anchor=(0, -0.12))
+    ax.legend(
+        fontsize=7,
+        frameon=False,
+        ncol=5 if later else 4,  # one row: the legend fills column by column
+        columnspacing=1.2,
+        handlelength=1.6,
+        loc="upper left",
+        bbox_to_anchor=(0, -0.12),
+    )
     ax.set_title(
         "Each zone's closest reading to its threshold, by issue day",
         fontsize=10,

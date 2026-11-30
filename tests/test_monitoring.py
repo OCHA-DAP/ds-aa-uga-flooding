@@ -968,6 +968,19 @@ def test_chart_shades_backfilled_days_and_draws_their_readings(monkeypatch, tmp_
     assert "worked out afterwards" in [t.get_text() for t in shaded.get_legend().get_texts()]
     k = next(ln for ln in shaded.get_lines() if ln.get_label() == "Karamoja")
     assert list(k.get_ydata()) == [80.0, 80.0, 50.0]  # the two backfilled days, then the record
+    assert shaded.get_legend().get_texts()[-1].get_text() == "worked out afterwards"
+
+
+def test_chart_breaks_the_line_on_a_day_with_no_reading(monkeypatch, tmp_path):
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )  # 19 Nov
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "c.png", history_days("2026-11-17"))
+    k = next(ln for ln in figs[0].axes[0].get_lines() if ln.get_label() == "Karamoja")
+    y = list(k.get_ydata())
+    assert y[0] == 80.0 and np.isnan(y[1]) and y[2] == 50.0  # 18 Nov is missing, not bridged
 
 
 def test_backfilled_days_are_on_the_chart_only(monkeypatch):
