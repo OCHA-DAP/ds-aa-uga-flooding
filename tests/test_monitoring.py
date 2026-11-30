@@ -1004,3 +1004,50 @@ def test_backfill_refuses_a_day_the_job_ran(monkeypatch):
         backfill.main("2026-11-19")
     with pytest.raises(SystemExit, match="outside"):
         backfill.main("2026-09-30")
+
+
+def test_send_puts_the_backfilled_days_on_the_chart(monkeypatch, fake_listmonk):
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    history = history_days("2026-11-17")
+    seen = []
+    real = notify.chart
+    monkeypatch.setattr(notify, "chart", lambda s, p, h=None: seen.append(h) or real(s, p, h))
+    out = notify.send(day, day, history=history)
+    assert seen[0] is history and "shaded days" in Path(out["html"]).read_text()
+
+
+@pytest.fixture
+def daily_run(monkeypatch):
+    """daily.main on a past issue in dry-run mode: nothing waits, nothing is written or sent."""
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    sent = {}
+    monkeypatch.setenv("MONITORING_DATE", "2026-11-19")
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    monkeypatch.setattr(R, "Inputs", lambda: None)
+    monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live: day)
+    monkeypatch.setattr(R, "blob_exists", lambda blob: False)
+    monkeypatch.setattr(R, "glofas_version_status", lambda: "checked")
+    monkeypatch.setattr(R, "glofas_v4_retired", list)
+    monkeypatch.setattr(notify, "send", lambda d, s, **kw: sent.update(kw) or {"sent": False})
+    return sent
+
+
+def test_daily_passes_the_backfilled_days_to_the_email(monkeypatch, daily_run):
+    history = history_days("2026-11-17")
+    monkeypatch.setattr(R, "backfilled", lambda season: history)
+    daily.main()
+    assert daily_run["history"] is history
+
+
+def test_daily_sends_without_the_backfill_when_it_cannot_be_read(monkeypatch, daily_run):
+    def broken(season):
+        raise OSError("blob down")
+
+    monkeypatch.setattr(R, "backfilled", broken)
+    daily.main()
+    assert "history" in daily_run and daily_run["history"] is None
