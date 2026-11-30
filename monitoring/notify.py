@@ -79,13 +79,24 @@ def closeness(day: pd.DataFrame) -> pd.Series:
     return r.where(day.met.notna())
 
 
+RECENT_DAYS = 14  # the last two weeks, today included: gaps this recent keep a season cell
+# yellow, and backfilled days this recent are on the chart
+
+
+def recent(dates: pd.Series, last) -> pd.Series:
+    """Which of `dates` fall in the RECENT_DAYS issue days ending on `last`."""
+    return pd.to_datetime(dates) > pd.Timestamp(last) - pd.Timedelta(days=RECENT_DAYS)
+
+
 def season_table(season: pd.DataFrame) -> pd.DataFrame:
-    """Per zone: first issue day met this season, issue days evaluated, issue days with gaps."""
+    """Per zone: first issue day met this season, issue days evaluated, issue days with gaps
+    (all season, and in the last two weeks)."""
+    last = season.issue_date.max()
     rows = []
     for z in zones():
         g = season[season.zone == z]
         met_days = sorted(g[g.met.eq(True)].issue_date.unique())
-        gap_days = sorted(g[g.met.isna()].issue_date.unique())
+        gap_days = pd.Series(sorted(g[g.met.isna()].issue_date.unique()), dtype=object)
         rows.append(
             dict(
                 zone=z,
@@ -94,6 +105,7 @@ def season_table(season: pd.DataFrame) -> pd.DataFrame:
                 days=g.issue_date.nunique(),
                 days_evaluated=g[g.met.notna()].issue_date.nunique(),
                 days_with_gaps=len(gap_days),
+                recent_gaps=int(recent(gap_days, last).sum()) if len(gap_days) else 0,
             )
         )
     return pd.DataFrame(rows)
@@ -110,10 +122,25 @@ def season_state(r) -> str:
     return "not met" if r.days_evaluated else "not evaluated"
 
 
-def chart(season: pd.DataFrame, path: Path) -> Path:
-    s = season.assign(c=closeness(season))
+MISSING_BAND = "#fff1c2"  # a lighter shade of the yellow _GAP cells
+
+
+def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None) -> Path:
+    """history: days the job did not run, calculated later (monitoring/backfill.py); drawn like
+    the record's days, and named in the caption (render)."""
+    later = history is not None and len(history) > 0
+    both = pd.concat([history, season]) if later else season
+    s = both.assign(c=closeness(both))
     daily = s.groupby(["issue_date", "zone"]).c.max().unstack("zone")
+    # every calendar day, so a day with no reading breaks the line instead of being bridged
+    daily = daily.reindex(pd.date_range(daily.index.min(), daily.index.max(), freq="D"))
     fig, ax = plt.subplots(figsize=(8, 3.6), dpi=150)
+    # data missing: a day with any zone not fully evaluated, or a day in the range with no run
+    no_run = daily.index.difference(pd.DatetimeIndex(both.issue_date.unique()))
+    gap_days = pd.DatetimeIndex(both[both.met.isna()].issue_date.unique()).union(no_run)
+    half = pd.Timedelta(hours=12)
+    for d in gap_days:  # a light band behind each such day
+        ax.axvspan(d - half, d + half, color=MISSING_BAND, lw=0, zorder=0)
     for z in zones():
         label = ZONE_LABEL[z]
         if z in daily:
@@ -131,11 +158,14 @@ def chart(season: pd.DataFrame, path: Path) -> Path:
             over = daily[z] >= 1
             if partner and over.any():  # a reading at its threshold is never drawn pale
                 ax.plot(daily.index[over], daily[z][over] * 100, "o", color=ZONE_COLOR[z], ms=3.5)
-    year = pd.Timestamp(season.issue_date.max()).year
-    lo, hi = pd.Timestamp(year, 10, 1), pd.Timestamp(year, 12, 31)
+    if len(gap_days):
+        ax.fill_between([], [], color=MISSING_BAND, label="data missing")  # legend entry only
+    # the days plotted, not the whole window: the record starts mid-season
+    day1 = pd.Timedelta(days=1)
+    lo, hi = daily.index.min() - day1, daily.index.max() + day1
     ax.set_xlim(lo, hi)
-    ax.xaxis.set_major_locator(mdates.MonthLocator())
-    ax.xaxis.set_minor_locator(mdates.WeekdayLocator(byweekday=0))
+    ax.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO))
+    ax.xaxis.set_minor_locator(mdates.DayLocator())
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b"))
     ax.axhline(100, color="#222", lw=1, ls="--")
     ax.text(lo, 102, "threshold", fontsize=8, va="bottom", color="#222")
@@ -144,7 +174,15 @@ def chart(season: pd.DataFrame, path: Path) -> Path:
     ax.set_ylabel("closest reading, % of threshold", fontsize=8)
     ax.tick_params(labelsize=8)
     ax.spines[["top", "right"]].set_visible(False)
-    ax.legend(fontsize=7, frameon=False, ncol=4, loc="upper left", bbox_to_anchor=(0, -0.12))
+    ax.legend(
+        fontsize=7,
+        frameon=False,
+        ncol=5 if len(gap_days) else 4,  # one row: the legend fills column by column
+        columnspacing=1.2,
+        handlelength=1.6,
+        loc="upper left",
+        bbox_to_anchor=(0, -0.12),
+    )
     ax.set_title(
         "Each zone's closest reading to its threshold, by issue day",
         fontsize=10,
@@ -328,6 +366,28 @@ def _shown(z: str, state: str) -> str:
     return state
 
 
+def _days_text(days: pd.Series) -> str:
+    """Issue days in words, consecutive days as one run: '1 to 23 November and 5 December'."""
+    ds = sorted(pd.to_datetime(days.unique()))
+    runs = [[ds[0], ds[0]]]
+    for d in ds[1:]:
+        if d - runs[-1][1] == pd.Timedelta(days=1):
+            runs[-1][1] = d
+        else:
+            runs.append([d, d])
+
+    def one(a: pd.Timestamp, b: pd.Timestamp) -> str:
+        if a == b:
+            return f"{a.day} {a:%B}"
+        return (
+            f"{a.day} to {b.day} {b:%B}"
+            if a.month == b.month
+            else f"{a.day} {a:%B} to {b.day} {b:%B}"
+        )
+
+    return _and([one(a, b) for a, b in runs])
+
+
 def _table(head: list[str], body: str) -> str:
     th = "".join(f"<th style='{_TH}'>{h}</th>" for h in head)
     return f"<table cellpadding='0' cellspacing='0' style='{_TABLE}'><tr>{th}</tr>{body}</table>"
@@ -337,12 +397,13 @@ def season_html(season: pd.DataFrame) -> str:
     rows = ""
     for r in season_table(season).itertuples():
         state = season_state(r)
-        # "not met" is green only if every day was fully evaluated: a day with missing data
-        # could have been a day the trigger was met
-        style = _GAP if state == "not met" and r.days_with_gaps else _state_style(state)
+        # "not met" is green only if every day of the last two weeks was fully evaluated: a
+        # day with missing data could have been a day the trigger was met. Older gaps stay in
+        # the count column only, so one bad day does not keep the cell yellow all season.
+        style = _GAP if state == "not met" and r.recent_gaps else _state_style(state)
         why = (
             "<br><span style='font-size:11px;font-weight:normal'>data missing on "
-            f"{plural(r.days_with_gaps, 'day')}</span>"
+            f"{plural(r.recent_gaps, 'day')} in the last two weeks</span>"
             if style == _GAP and state == "not met"
             else ""
         )
@@ -391,8 +452,14 @@ def results_html(day: pd.DataFrame) -> str:
 
 
 def render(
-    day: pd.DataFrame, season: pd.DataFrame, chart_url: str, version_note: str = ""
+    day: pd.DataFrame,
+    season: pd.DataFrame,
+    chart_url: str,
+    version_note: str = "",
+    history: pd.DataFrame | None = None,
 ) -> tuple[str, str]:
+    """history (chart only): days the job did not run, calculated later; they stay out of the
+    season table and the run count, and the caption names them."""
     issue = pd.Timestamp(day.issue_date.iloc[0])
     zmet = [z for z in zones() if day[day.zone == z].met.eq(True).any()]
     zgap = [z for z in zones() if z not in zmet and day[day.zone == z].met.isna().any()]
@@ -414,6 +481,12 @@ def render(
     sources = data_dates(day)
     h = "style='font-size:15px;margin:20px 0 6px'"
     paler = " The paler lines are the zones shown for information." if PARTNER_LED else ""
+    if history is not None and len(history):
+        paler += (
+            f" The readings for {_days_text(history.issue_date)} were calculated later from"
+            " archived data (the daily job did not run on those days) and are not counted in"
+            " the season table."
+        )
     body = f"""
 <p style='font-size:16px'><b>{head}</b> for the forecasts issued on {issue.day} {issue:%B %Y}.</p>
 {partner_note()}
@@ -476,18 +549,22 @@ def check_config() -> tuple[bool, bool]:
 
 
 def send(
-    day: pd.DataFrame, season: pd.DataFrame, on_live_send=None, version_note: str = ""
+    day: pd.DataFrame,
+    season: pd.DataFrame,
+    on_live_send=None,
+    version_note: str = "",
+    history: pd.DataFrame | None = None,
 ) -> dict:
     """on_live_send(record) is called as soon as Listmonk accepts a live send, before the
     delivery check, so the caller can record it: a failure after that point must not lead a
-    re-run to send the live email again."""
+    re-run to send the live email again. history: see render()."""
     dry = env_flag("DRY_RUN", True)
     test = env_flag("TEST_EMAIL", True)
     issue = pd.Timestamp(day.issue_date.iloc[0])
     print(f"email mode: DRY_RUN={dry} TEST_EMAIL={test}")
-    png = chart(season, OUT_DIR / f"uga_floods_{issue:%Y-%m-%d}.png")
+    png = chart(season, OUT_DIR / f"uga_floods_{issue:%Y-%m-%d}.png", history)
     if dry:
-        subject, body = render(day, season, png.name, version_note)
+        subject, body = render(day, season, png.name, version_note, history)
         html = OUT_DIR / f"uga_floods_{issue:%Y-%m-%d}.html"
         html.write_text(f"<h2>{subject}</h2>{body}", encoding="utf-8")
         print(f"dry run: wrote {html}")
@@ -498,7 +575,7 @@ def send(
     list_id = target_list(test)
     client = ListmonkClient.from_env()
     url = client.upload_media(png.read_bytes(), png.name)
-    subject, body = render(day, season, url, version_note)
+    subject, body = render(day, season, url, version_note, history)
     name = f"uga-floods-{issue:%Y-%m-%d}"
     if test:
         subject, name = f"[TEST] {subject}", f"[test] {name}"

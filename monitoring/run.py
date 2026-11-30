@@ -39,6 +39,7 @@ from src.zones import load_adm2
 GLOFAS_CACHE = ROOT / "data" / "glofas" / "raw" / "forecast_monitoring"
 OUT = f"{PROJECT_PREFIX}/private/monitoring"  # operational record, written by daily.py
 REPLAY = f"{OUT}/replay"
+BACKFILL = f"{OUT}/backfill"  # days the job did not run, calculated later (backfill.py)
 SEASON_MONTHS = (10, 11, 12)
 ZONE_ORDER = ("teso_kyoga", "elgon", "karamoja", "adjumani")
 
@@ -383,6 +384,21 @@ def main(start: str, end: str | None = None) -> None:
         (pd.concat(summaries, ignore_index=True), f"{d0.year}_zones.parquet"),
     ):
         append(new, f"{REPLAY}/season/{name}")
+
+
+def backfilled(season: pd.DataFrame, days: int | None = None) -> pd.DataFrame | None:
+    """Days calculated later (monitoring/backfill.py) that the operational record does not
+    hold, up to its last day and, with `days`, within that many days of it (today included):
+    the email draws them on its chart only."""
+    last = pd.Timestamp(season.issue_date.max())
+    blob = f"{BACKFILL}/season/{last.year}.parquet"
+    if not blob_exists(blob):
+        return None
+    b = stratus.load_parquet_from_blob(blob, stage="dev")
+    keep = ~b.issue_date.isin(season.issue_date.unique()) & (b.issue_date <= last)
+    if days is not None:
+        keep &= b.issue_date > last - pd.Timedelta(days=days)
+    return b[keep]
 
 
 def blob_exists(blob: str) -> bool:

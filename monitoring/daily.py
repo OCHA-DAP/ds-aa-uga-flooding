@@ -111,6 +111,11 @@ def main() -> None:
         old = stratus.load_parquet_from_blob(season_blob, stage="dev")
         season = pd.concat([old[old.issue_date != pd.Timestamp(issue)], day])
     print(R.zone_summary(day).to_string(index=False))
+    try:
+        history = R.backfilled(season, days=notify.RECENT_DAYS)
+    except Exception as err:  # noqa: BLE001 - the chart's earlier days must not stop the email
+        print(f"WARNING: backfilled days not read ({type(err).__name__}); chart without them")
+        history = None
 
     # A live send is recorded as soon as Listmonk accepts it, before the delivery check, so a
     # failure after that cannot make a re-run send it twice.
@@ -125,6 +130,7 @@ def main() -> None:
         season.sort_values("issue_date"),
         on_live_send=first_mark,
         version_note=R.glofas_version_status() + ".",
+        history=history,
     )
     if result.get("sent") and not result.get("delivered"):
         # Listmonk's sent count is not reliable either way (19 Nov 2026: 0/1 reported, email

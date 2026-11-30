@@ -11,7 +11,7 @@
 # Listmonk creds are resolved with --secret at run time (tolerated if missing).
 #
 # Safe by default: dry_run "true" (nothing sent, nothing written) and test_email "true"
-# (test list 103). The prod target sets dry_run "false" and test list 5, and keeps test_email
+# (test list 103). The prod target sets dry_run "false" and test list 150, and keeps test_email
 # "true" until the live list (Listmonk 148 "Uganda Monitoring", 12 addresses, made 20 Nov 2026)
 # is confirmed and its id is put in live_list_id.
 #
@@ -178,9 +178,10 @@ targets:
     variables:
       stage: prod
       dry_run: "false"
-      # Until the live list is confirmed, the daily email goes [TEST]-tagged to list 5
-      # (Tristan only). Going to partners = test_email "false" + live_list_id, then redeploy.
-      test_list_id: "5"
+      # Until the live list is confirmed, the daily email goes [TEST]-tagged to list 150
+      # "[TEST] Uganda floods" (this job only; list 5 is shared with other jobs' tests). Going
+      # to partners = test_email "false" + live_list_id, then redeploy.
+      test_list_id: "150"
     resources:
       jobs:
         uga_flood_monitoring:
