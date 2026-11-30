@@ -29,7 +29,12 @@ on the dev blob.
 uv run python monitoring/static.py                          # once, or after a threshold change
 uv run python monitoring/run.py 2026-10-01 2026-11-18       # replay a range (archived feeds)
 uv run python monitoring/daily.py                           # today; DRY_RUN=true by default
+uv run python monitoring/backfill.py 2026-11-17             # a day the job did not run (chart only)
 ```
+
+`backfill.py` works out one issue day the daily job did not run (one day per process; it
+refuses a day the job ran). The email draws those days on its chart, shaded, and leaves them
+out of the season table and the run count.
 
 `daily.py` flags: `DRY_RUN` (default true: render to `monitoring/out/`, send and write nothing),
 `TEST_EMAIL` (default true: list 103, `[TEST]` subject), `LISTMONK_LIST_ID` (live list, required
@@ -41,6 +46,7 @@ when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45).
 - `private/monitoring/season/{year}.parquet`, `{year}_zones.parquet`: the season so far
 - `private/monitoring/sent/{issue}.json`: a live email went out for that issue
 - `private/monitoring/replay/`: replays (`run.py`), kept apart from the operational record
+- `private/monitoring/backfill/`: days the job did not run, worked out afterwards (`backfill.py`); chart only
 - `monitoring/static/teso_units.parquet`, `monitoring/config/thresholds.csv`,
   `private/monitoring/elgon_t2_cells.parquet`: fixed inputs
 

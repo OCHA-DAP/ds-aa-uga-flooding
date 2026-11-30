@@ -1,0 +1,47 @@
+"""Work out an issue day the daily job did not run, so the email's chart has earlier days.
+
+  uv run python monitoring/backfill.py 2026-11-17
+
+The day is evaluated with the current code on the archived products, as monitoring/run.py does
+(CPC soil moisture of the day before the issue; every Lake Kyoga pass up to the issue day). It is
+stored under private/monitoring/backfill/, apart from the operational record: the email draws it
+on the chart, shaded, and leaves it out of the season table and the day counts.
+
+One issue day per process: for a past issue the GloFAS wait runs from the process start
+(run.PAST_ISSUE_WAIT), so a long loop in one process would run out of time on its later days.
+EWDS runs one request at a time per account, the same account as the daily jobs: finish before
+09:40 UTC. GloFAS files are cached under data/glofas/raw/forecast_monitoring/ (gitignored); delete
+them afterwards.
+"""
+
+from __future__ import annotations
+
+import sys
+from datetime import date
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from monitoring import run as R
+
+
+def main(day: str) -> None:
+    issue = date.fromisoformat(day)
+    if issue.month not in R.SEASON_MONTHS:
+        raise SystemExit(f"{issue}: outside the October-December window")
+    if R.blob_exists(f"{R.OUT}/daily/{issue:%Y-%m-%d}.parquet"):
+        raise SystemExit(f"{issue}: the daily job ran that day; nothing to fill in")
+    out = R.evaluate_issue(issue, R.Inputs(), live=False)
+    R.write(out, R.BACKFILL)
+    R.append(out, f"{R.BACKFILL}/season/{issue.year}.parquet")
+    s = R.zone_summary(out)
+    print(f"{issue}: " + ", ".join(f"{r.zone} {r.status}" for r in s.itertuples()))
+    for r in s[s.gaps != ""].itertuples():
+        print(f"  {r.zone} not fully evaluated: {r.gaps}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: backfill.py ISSUE_DAY  (one day per process)")
+    main(sys.argv[1])

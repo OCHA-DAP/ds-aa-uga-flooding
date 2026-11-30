@@ -110,10 +110,21 @@ def season_state(r) -> str:
     return "not met" if r.days_evaluated else "not evaluated"
 
 
-def chart(season: pd.DataFrame, path: Path) -> Path:
-    s = season.assign(c=closeness(season))
+SHADE = "#e3e6ea"  # days the daily job did not run, worked out afterwards
+
+
+def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None) -> Path:
+    """history: days worked out afterwards (monitoring/backfill.py), drawn on shaded days."""
+    later = history is not None and len(history) > 0
+    both = pd.concat([history, season]) if later else season
+    s = both.assign(c=closeness(both))
     daily = s.groupby(["issue_date", "zone"]).c.max().unstack("zone")
     fig, ax = plt.subplots(figsize=(8, 3.6), dpi=150)
+    if later:
+        half = pd.Timedelta(hours=12)
+        for d in pd.to_datetime(history.issue_date.unique()):
+            ax.axvspan(d - half, d + half, color=SHADE, lw=0, zorder=0)
+        ax.fill_between([], [], color=SHADE, label="worked out afterwards")  # legend entry only
     for z in zones():
         label = ZONE_LABEL[z]
         if z in daily:
@@ -391,8 +402,14 @@ def results_html(day: pd.DataFrame) -> str:
 
 
 def render(
-    day: pd.DataFrame, season: pd.DataFrame, chart_url: str, version_note: str = ""
+    day: pd.DataFrame,
+    season: pd.DataFrame,
+    chart_url: str,
+    version_note: str = "",
+    history: pd.DataFrame | None = None,
 ) -> tuple[str, str]:
+    """history (chart only): days the job did not run, worked out afterwards; they stay out of
+    the season table and the run count."""
     issue = pd.Timestamp(day.issue_date.iloc[0])
     zmet = [z for z in zones() if day[day.zone == z].met.eq(True).any()]
     zgap = [z for z in zones() if z not in zmet and day[day.zone == z].met.isna().any()]
@@ -414,6 +431,11 @@ def render(
     sources = data_dates(day)
     h = "style='font-size:15px;margin:20px 0 6px'"
     paler = " The paler lines are the zones shown for information." if PARTNER_LED else ""
+    if history is not None and len(history):
+        paler += (
+            " The shaded days are days the daily job did not run; their readings were worked"
+            " out afterwards from the archived forecasts and are not counted above."
+        )
     body = f"""
 <p style='font-size:16px'><b>{head}</b> for the forecasts issued on {issue.day} {issue:%B %Y}.</p>
 {partner_note()}
@@ -476,18 +498,22 @@ def check_config() -> tuple[bool, bool]:
 
 
 def send(
-    day: pd.DataFrame, season: pd.DataFrame, on_live_send=None, version_note: str = ""
+    day: pd.DataFrame,
+    season: pd.DataFrame,
+    on_live_send=None,
+    version_note: str = "",
+    history: pd.DataFrame | None = None,
 ) -> dict:
     """on_live_send(record) is called as soon as Listmonk accepts a live send, before the
     delivery check, so the caller can record it: a failure after that point must not lead a
-    re-run to send the live email again."""
+    re-run to send the live email again. history: see render()."""
     dry = env_flag("DRY_RUN", True)
     test = env_flag("TEST_EMAIL", True)
     issue = pd.Timestamp(day.issue_date.iloc[0])
     print(f"email mode: DRY_RUN={dry} TEST_EMAIL={test}")
-    png = chart(season, OUT_DIR / f"uga_floods_{issue:%Y-%m-%d}.png")
+    png = chart(season, OUT_DIR / f"uga_floods_{issue:%Y-%m-%d}.png", history)
     if dry:
-        subject, body = render(day, season, png.name, version_note)
+        subject, body = render(day, season, png.name, version_note, history)
         html = OUT_DIR / f"uga_floods_{issue:%Y-%m-%d}.html"
         html.write_text(f"<h2>{subject}</h2>{body}", encoding="utf-8")
         print(f"dry run: wrote {html}")
@@ -498,7 +524,7 @@ def send(
     list_id = target_list(test)
     client = ListmonkClient.from_env()
     url = client.upload_media(png.read_bytes(), png.name)
-    subject, body = render(day, season, url, version_note)
+    subject, body = render(day, season, url, version_note, history)
     name = f"uga-floods-{issue:%Y-%m-%d}"
     if test:
         subject, name = f"[TEST] {subject}", f"[test] {name}"

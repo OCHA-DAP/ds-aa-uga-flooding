@@ -936,3 +936,71 @@ def test_chart_draws_partner_led_zones_pale_but_a_reading_at_threshold_in_full(
     elgon = [ln for ln in lines if ln.get_color() == notify.ZONE_COLOR["elgon"]]
     full = [ln for ln in elgon if ln.get_alpha() is None]
     assert [list(ln.get_ydata()) for ln in full] == [[150.0]]
+
+
+def history_days(*days: str) -> pd.DataFrame:
+    """Backfilled days: Karamoja at 80 % of its threshold, the other zones not met."""
+    parts = []
+    for d in days:
+        h = day_table(
+            {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+        )
+        h["issue_date"] = pd.Timestamp(d)
+        h.loc[h.zone.eq("karamoja"), "value"] = 1.6
+        parts.append(h)
+    return pd.concat(parts, ignore_index=True)
+
+
+def test_chart_shades_backfilled_days_and_draws_their_readings(monkeypatch, tmp_path):
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "a.png")
+    notify.chart(day, tmp_path / "b.png", history_days("2026-11-17", "2026-11-18"))
+    plain, shaded = (f.axes[0] for f in figs)
+    assert len(plain.patches) == 0 and "worked out afterwards" not in [
+        t.get_text() for t in plain.get_legend().get_texts()
+    ]
+    spans = [p for p in shaded.patches if p.get_facecolor()[:3] != (1.0, 1.0, 1.0)]
+    assert len(spans) == 2  # one per backfilled day
+    assert "worked out afterwards" in [t.get_text() for t in shaded.get_legend().get_texts()]
+    k = next(ln for ln in shaded.get_lines() if ln.get_label() == "Karamoja")
+    assert list(k.get_ydata()) == [80.0, 80.0, 50.0]  # the two backfilled days, then the record
+
+
+def test_backfilled_days_are_on_the_chart_only(monkeypatch):
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    history = history_days("2026-11-17", "2026-11-18")
+    _, body = notify.render(day, day, "chart.png", history=history)
+    _, without = notify.render(day, day, "chart.png")
+    assert "1 daily run since" in body and "1 daily run since" in without
+    assert "shaded days" in body and "shaded days" not in without
+    assert notify.season_html(day) in body
+
+
+def test_backfilled_keeps_only_the_days_the_record_lacks(monkeypatch):
+    season = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )  # 19 Nov
+    stored = history_days("2026-11-17", "2026-11-19", "2026-11-20")
+    monkeypatch.setattr(R, "blob_exists", lambda blob: True)
+    monkeypatch.setattr(R.stratus, "load_parquet_from_blob", lambda blob, stage: stored)
+    out = R.backfilled(season)
+    assert sorted(out.issue_date.unique()) == [pd.Timestamp("2026-11-17")]
+    monkeypatch.setattr(R, "blob_exists", lambda blob: False)
+    assert R.backfilled(season) is None
+
+
+def test_backfill_refuses_a_day_the_job_ran(monkeypatch):
+    from monitoring import backfill
+
+    monkeypatch.setattr(R, "blob_exists", lambda blob: "/daily/2026-11-19" in blob)
+    monkeypatch.setattr(R, "Inputs", lambda: pytest.fail("evaluated a day the job ran"))
+    with pytest.raises(SystemExit, match="the daily job ran"):
+        backfill.main("2026-11-19")
+    with pytest.raises(SystemExit, match="outside"):
+        backfill.main("2026-09-30")
