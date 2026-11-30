@@ -1140,3 +1140,5 @@ def test_backfilled_days_in_words():
     days = pd.Series(pd.to_datetime(["2026-10-30", "2026-10-31", "2026-11-01"]))
     assert notify._days_text(days) == "30 October to 1 November"
     assert notify._days_text(pd.Series(pd.to_datetime(["2026-11-17"]))) == "17 November"
+    days = pd.Series(pd.to_datetime(["2026-11-03", "2026-11-01", "2026-11-02", "2026-11-01"]))
+    assert notify._days_text(days) == "1 to 3 November"  # unsorted, repeated rows

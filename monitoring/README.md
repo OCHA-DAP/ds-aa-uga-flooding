@@ -34,7 +34,8 @@ uv run python monitoring/backfill.py 2026-11-17             # a day the job did 
 
 `backfill.py` works out one issue day the daily job did not run (one day per process; it
 refuses a day the job ran, and today or later). The email draws those days on its chart like the
-others, names them in the chart caption, and leaves them out of the season table and the run count. A day with any trigger not evaluated is
+others, names them in the chart caption, and leaves them out of the season table and the run
+count. A day with any trigger not evaluated is
 not stored; if a product is missing from the archive for good, that day stays a break in the chart.
 
 `daily.py` flags: `DRY_RUN` (default true: render to `monitoring/out/`, send and write nothing),
