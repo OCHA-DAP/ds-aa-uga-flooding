@@ -1008,10 +1008,14 @@ def test_backfilled_keeps_only_the_days_the_record_lacks(monkeypatch):
         {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
     )  # 19 Nov
     stored = history_days("2026-11-17", "2026-11-19", "2026-11-20")
+    read = []
     monkeypatch.setattr(R, "blob_exists", lambda blob: True)
-    monkeypatch.setattr(R.stratus, "load_parquet_from_blob", lambda blob, stage: stored)
+    monkeypatch.setattr(
+        R.stratus, "load_parquet_from_blob", lambda blob, stage: read.append(blob) or stored
+    )
     out = R.backfilled(season)
     assert sorted(out.issue_date.unique()) == [pd.Timestamp("2026-11-17")]
+    assert read == [f"{R.BACKFILL}/season/2026.parquet"]
     monkeypatch.setattr(R, "blob_exists", lambda blob: False)
     assert R.backfilled(season) is None
 
