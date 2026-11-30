@@ -983,6 +983,9 @@ def test_chart_breaks_the_line_on_a_day_with_no_reading(monkeypatch, tmp_path):
     k = next(ln for ln in figs[0].axes[0].get_lines() if ln.get_label() == "Karamoja")
     y = list(k.get_ydata())
     assert y[0] == 80.0 and np.isnan(y[1]) and y[2] == 50.0  # 18 Nov is missing, not bridged
+    (band,) = figs[0].axes[0].patches  # the day with no run is marked as data missing
+    start = notify.mdates.num2date(band.get_x()).replace(tzinfo=None)
+    assert pd.Timestamp(start) == pd.Timestamp("2026-11-17 12:00")
 
 
 def test_backfilled_days_are_on_the_chart_only(monkeypatch):
@@ -1160,6 +1163,8 @@ def test_a_season_cell_is_yellow_only_for_gaps_in_the_last_two_weeks():
         return t.days_with_gaps, t.recent_gaps, notify._GAP in row, "data missing" in row
 
     assert adjumani(pd.concat([old, today])) == (1, 0, False, False)  # counted, not yellow
+    html = notify.season_html(pd.concat([old, today]))
+    assert html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0].endswith(">1</td>")
     assert adjumani(pd.concat([edge, today])) == (1, 1, True, True)
     html = notify.season_html(pd.concat([old, edge, today]))  # one old gap, one recent
     assert "data missing on 1 day in the last two weeks" in html

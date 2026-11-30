@@ -135,9 +135,11 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
     # every calendar day, so a day with no reading breaks the line instead of being bridged
     daily = daily.reindex(pd.date_range(daily.index.min(), daily.index.max(), freq="D"))
     fig, ax = plt.subplots(figsize=(8, 3.6), dpi=150)
-    gap_days = pd.to_datetime(both[both.met.isna()].issue_date.unique())
+    # data missing: a day with any zone not fully evaluated, or a day in the range with no run
+    no_run = daily.index.difference(pd.DatetimeIndex(both.issue_date.unique()))
+    gap_days = pd.DatetimeIndex(both[both.met.isna()].issue_date.unique()).union(no_run)
     half = pd.Timedelta(hours=12)
-    for d in gap_days:  # a light band behind each day with data missing for any zone
+    for d in gap_days:  # a light band behind each such day
         ax.axvspan(d - half, d + half, color=MISSING_BAND, lw=0, zorder=0)
     for z in zones():
         label = ZONE_LABEL[z]
