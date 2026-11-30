@@ -112,7 +112,7 @@ def main() -> None:
         season = pd.concat([old[old.issue_date != pd.Timestamp(issue)], day])
     print(R.zone_summary(day).to_string(index=False))
     try:
-        history = R.backfilled(season)
+        history = R.backfilled(season, days=notify.RECENT_DAYS)
     except Exception as err:  # noqa: BLE001 - the chart's earlier days must not stop the email
         print(f"WARNING: backfilled days not read ({type(err).__name__}); chart without them")
         history = None

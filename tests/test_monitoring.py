@@ -800,8 +800,8 @@ def test_email_colours_met_red_not_met_green_gaps_yellow():
     # evaluated on both days, but a place was missing each day: never green, and says why
     assert season_cell("adjumani", notify._GAP, "not met<")
     assert (
-        "not met<br><span style='font-size:11px;font-weight:normal'>data missing on 2 days<"
-        in season
+        "not met<br><span style='font-size:11px;font-weight:normal'>data missing on 2 days in"
+        " the last two weeks<" in season
     )
     assert season.count("data missing on") == 1  # not on the green "not met" or the "not evaluated"
 
@@ -1067,14 +1067,15 @@ def daily_run(monkeypatch):
 
 def test_daily_passes_the_backfilled_days_to_the_email(monkeypatch, daily_run):
     history = history_days("2026-11-17")
-    monkeypatch.setattr(R, "backfilled", lambda season: history)
+    asked = []
+    monkeypatch.setattr(R, "backfilled", lambda season, days: asked.append(days) or history)
     daily.main()
-    assert daily_run["history"] is history
+    assert daily_run["history"] is history and asked == [notify.RECENT_DAYS]
     assert list(daily_run["season"].issue_date.unique()) == [ISSUE]  # the record only
 
 
 def test_daily_sends_without_the_backfill_when_it_cannot_be_read(monkeypatch, daily_run):
-    def broken(season):
+    def broken(season, days):
         raise OSError("blob down")
 
     monkeypatch.setattr(R, "backfilled", broken)
@@ -1142,3 +1143,54 @@ def test_backfilled_days_in_words():
     assert notify._days_text(pd.Series(pd.to_datetime(["2026-11-17"]))) == "17 November"
     days = pd.Series(pd.to_datetime(["2026-11-03", "2026-11-01", "2026-11-02", "2026-11-01"]))
     assert notify._days_text(days) == "1 to 3 November"  # unsorted, repeated rows
+
+
+def test_a_season_cell_is_yellow_only_for_gaps_in_the_last_two_weeks():
+    met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    today = day_table(met)  # 19 Nov
+    gap = day_table(met | {"adjumani": [None]})
+    old, edge = gap.copy(), gap.copy()
+    old["issue_date"] = ISSUE - pd.Timedelta(days=notify.RECENT_DAYS)  # 5 Nov: 15 days ago
+    edge["issue_date"] = ISSUE - pd.Timedelta(days=notify.RECENT_DAYS - 1)  # 6 Nov: in
+
+    def adjumani(season):
+        t = notify.season_table(season).set_index("zone").loc["adjumani"]
+        html = notify.season_html(season)
+        row = html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0]
+        return t.days_with_gaps, t.recent_gaps, notify._GAP in row, "data missing" in row
+
+    assert adjumani(pd.concat([old, today])) == (1, 0, False, False)  # counted, not yellow
+    assert adjumani(pd.concat([edge, today])) == (1, 1, True, True)
+
+
+def test_backfilled_keeps_only_the_last_two_weeks(monkeypatch):
+    season = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )  # 19 Nov
+    stored = history_days("2026-11-05", "2026-11-06", "2026-11-18")
+    monkeypatch.setattr(R, "blob_exists", lambda blob: True)
+    monkeypatch.setattr(R.stratus, "load_parquet_from_blob", lambda blob, stage: stored)
+    out = R.backfilled(season, days=14)
+    assert sorted(out.issue_date.unique()) == [
+        pd.Timestamp("2026-11-06"),
+        pd.Timestamp("2026-11-18"),
+    ]
+
+
+def test_chart_marks_days_with_missing_data_lightly(monkeypatch, tmp_path):
+    met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    day = day_table(met)
+    gap = day_table(met | {"teso_kyoga": [None]})
+    gap["issue_date"] = ISSUE - pd.Timedelta(days=1)
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "a.png")
+    notify.chart(pd.concat([gap, day]), tmp_path / "b.png")
+    clean, marked = (f.axes[0] for f in figs)
+    assert len(clean.patches) == 0 and "data missing" not in [
+        t.get_text() for t in clean.get_legend().get_texts()
+    ]
+    assert len(marked.patches) == 1  # one band, centred on 18 Nov
+    start = notify.mdates.num2date(marked.patches[0].get_x()).replace(tzinfo=None)
+    assert pd.Timestamp(start) == pd.Timestamp("2026-11-17 12:00")
+    assert marked.get_legend().get_texts()[-1].get_text() == "data missing"
