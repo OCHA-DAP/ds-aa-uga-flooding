@@ -160,11 +160,12 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
                 ax.plot(daily.index[over], daily[z][over] * 100, "o", color=ZONE_COLOR[z], ms=3.5)
     if len(gap_days):
         ax.fill_between([], [], color=MISSING_BAND, label="data missing")  # legend entry only
-    year = pd.Timestamp(season.issue_date.max()).year
-    lo, hi = pd.Timestamp(year, 10, 1), pd.Timestamp(year, 12, 31)
+    # the days plotted, not the whole window: the record starts mid-season
+    day1 = pd.Timedelta(days=1)
+    lo, hi = daily.index.min() - day1, daily.index.max() + day1
     ax.set_xlim(lo, hi)
-    ax.xaxis.set_major_locator(mdates.MonthLocator())
-    ax.xaxis.set_minor_locator(mdates.WeekdayLocator(byweekday=0))
+    ax.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO))
+    ax.xaxis.set_minor_locator(mdates.DayLocator())
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b"))
     ax.axhline(100, color="#222", lw=1, ls="--")
     ax.text(lo, 102, "threshold", fontsize=8, va="bottom", color="#222")

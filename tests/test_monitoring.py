@@ -1201,3 +1201,17 @@ def test_chart_marks_days_with_missing_data_lightly(monkeypatch, tmp_path):
     start = notify.mdates.num2date(marked.patches[0].get_x()).replace(tzinfo=None)
     assert pd.Timestamp(start) == pd.Timestamp("2026-11-17 12:00")
     assert marked.get_legend().get_texts()[-1].get_text() == "data missing"
+
+
+def test_chart_spans_the_days_plotted_not_the_whole_window(monkeypatch, tmp_path):
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )  # 19 Nov
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "c.png", history_days("2026-11-10"))
+    lo, hi = (
+        pd.Timestamp(d.replace(tzinfo=None))
+        for d in notify.mdates.num2date(figs[0].axes[0].get_xlim())
+    )
+    assert (lo, hi) == (pd.Timestamp("2026-11-09"), pd.Timestamp("2026-11-20"))
