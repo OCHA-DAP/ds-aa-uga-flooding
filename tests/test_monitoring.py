@@ -1161,6 +1161,8 @@ def test_a_season_cell_is_yellow_only_for_gaps_in_the_last_two_weeks():
 
     assert adjumani(pd.concat([old, today])) == (1, 0, False, False)  # counted, not yellow
     assert adjumani(pd.concat([edge, today])) == (1, 1, True, True)
+    html = notify.season_html(pd.concat([old, edge, today]))  # one old gap, one recent
+    assert "data missing on 1 day in the last two weeks" in html
 
 
 def test_backfilled_keeps_only_the_last_two_weeks(monkeypatch):
