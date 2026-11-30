@@ -306,6 +306,7 @@ class FakeClient:
 
     def create_campaign(self, *, name, subject, body, list_ids=None, template_id=8):
         FakeClient.calls.append(("create", name, subject, list_ids))
+        FakeClient.last_body = body
         return 1
 
     def send_campaign(self, campaign_id, *, skip_confirmation=False):
@@ -321,6 +322,7 @@ def fake_listmonk(monkeypatch, tmp_path):
 
     FakeClient.calls = []
     FakeClient.delivered = 1
+    FakeClient.last_body = None
     monkeypatch.setattr(lm, "ListmonkClient", FakeClient)
     monkeypatch.setattr(notify.time, "sleep", lambda s: None)
     monkeypatch.setattr(notify, "OUT_DIR", tmp_path)
@@ -938,12 +940,17 @@ def test_chart_draws_partner_led_zones_pale_but_a_reading_at_threshold_in_full(
     assert [list(ln.get_ydata()) for ln in full] == [[150.0]]
 
 
-def history_days(*days: str) -> pd.DataFrame:
-    """Backfilled days: Karamoja at 80 % of its threshold, the other zones not met."""
+def history_days(*days: str, met_on: str | None = None) -> pd.DataFrame:
+    """Backfilled days: Karamoja at 80 % of its threshold (met on `met_on`), others not met."""
     parts = []
     for d in days:
         h = day_table(
-            {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+            {
+                "teso_kyoga": [False],
+                "elgon": [False],
+                "karamoja": [d == met_on],
+                "adjumani": [False],
+            }
         )
         h["issue_date"] = pd.Timestamp(d)
         h.loc[h.zone.eq("karamoja"), "value"] = 1.6
@@ -987,12 +994,13 @@ def test_backfilled_days_are_on_the_chart_only(monkeypatch):
     day = day_table(
         {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
     )
-    history = history_days("2026-11-17", "2026-11-18")
-    _, body = notify.render(day, day, "chart.png", history=history)
-    _, without = notify.render(day, day, "chart.png")
-    assert "1 daily run since" in body and "1 daily run since" in without
+    history = history_days("2026-11-17", "2026-11-18", met_on="2026-11-17")
+    subject, body = notify.render(day, day, "chart.png", history=history)
+    plain_subject, without = notify.render(day, day, "chart.png")
+    assert "1 daily run since\n19 November" in body and "1 daily run since\n19 November" in without
     assert "shaded days" in body and "shaded days" not in without
-    assert notify.season_html(day) in body
+    assert subject == plain_subject  # a met backfilled day is not today's headline
+    assert notify.season_html(day) in body and "first met" not in body
 
 
 def test_backfilled_keeps_only_the_days_the_record_lacks(monkeypatch):
@@ -1030,6 +1038,11 @@ def test_send_puts_the_backfilled_days_on_the_chart(monkeypatch, fake_listmonk):
     monkeypatch.setattr(notify, "chart", lambda s, p, h=None: seen.append(h) or real(s, p, h))
     out = notify.send(day, day, history=history)
     assert seen[0] is history and "shaded days" in Path(out["html"]).read_text()
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("TEST_EMAIL", "true")
+    monkeypatch.delenv("LISTMONK_LIST_ID", raising=False)
+    notify.send(day, day, history=history)  # the path the job takes
+    assert seen[1] is history and "shaded days" in fake_listmonk.last_body
 
 
 @pytest.fixture
@@ -1046,7 +1059,9 @@ def daily_run(monkeypatch):
     monkeypatch.setattr(R, "blob_exists", lambda blob: False)
     monkeypatch.setattr(R, "glofas_version_status", lambda: "checked")
     monkeypatch.setattr(R, "glofas_v4_retired", list)
-    monkeypatch.setattr(notify, "send", lambda d, s, **kw: sent.update(kw) or {"sent": False})
+    monkeypatch.setattr(
+        notify, "send", lambda d, s, **kw: sent.update(kw, season=s) or {"sent": False}
+    )
     return sent
 
 
@@ -1055,6 +1070,7 @@ def test_daily_passes_the_backfilled_days_to_the_email(monkeypatch, daily_run):
     monkeypatch.setattr(R, "backfilled", lambda season: history)
     daily.main()
     assert daily_run["history"] is history
+    assert list(daily_run["season"].issue_date.unique()) == [ISSUE]  # the record only
 
 
 def test_daily_sends_without_the_backfill_when_it_cannot_be_read(monkeypatch, daily_run):
@@ -1064,3 +1080,46 @@ def test_daily_sends_without_the_backfill_when_it_cannot_be_read(monkeypatch, da
     monkeypatch.setattr(R, "backfilled", broken)
     daily.main()
     assert "history" in daily_run and daily_run["history"] is None
+
+
+@pytest.fixture
+def backfill_run(monkeypatch):
+    """backfill.main with no blob and no feeds: returns the blob names it writes."""
+    written = []
+    monkeypatch.setattr(R, "blob_exists", lambda blob: False)
+    monkeypatch.setattr(R, "Inputs", lambda: None)
+    monkeypatch.setattr(
+        R.stratus, "upload_parquet_to_blob", lambda df, blob, stage=None: written.append(blob)
+    )
+    return written
+
+
+def test_backfill_writes_only_under_the_backfill_prefix(monkeypatch, backfill_run):
+    from monitoring import backfill
+
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    monkeypatch.setattr(
+        R, "evaluate_issue", lambda issue, inp, live: pytest.fail("live") if live else day
+    )
+    backfill.main("2026-11-19")
+    assert backfill_run and all(b.startswith(R.BACKFILL + "/") for b in backfill_run)
+    assert {b.removeprefix(R.BACKFILL) for b in backfill_run} == {
+        "/daily/2026-11-19.parquet",
+        "/season/2026.parquet",
+    }
+
+
+def test_backfill_refuses_a_future_day_and_stores_no_day_with_gaps(monkeypatch, backfill_run):
+    from monitoring import backfill
+
+    gaps = day_table(
+        {"teso_kyoga": [None], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live: gaps)
+    with pytest.raises(SystemExit, match="not over"):
+        backfill.main(f"{datetime.now(UTC).year + 1}-10-01")
+    with pytest.raises(SystemExit, match="not fully evaluated"):
+        backfill.main("2026-11-19")
+    assert backfill_run == []

@@ -444,8 +444,8 @@ def render(
     paler = " The paler lines are the zones shown for information." if PARTNER_LED else ""
     if history is not None and len(history):
         paler += (
-            " The shaded days are days the daily job did not run; their readings were worked"
-            " out afterwards from the archived forecasts and are not counted above."
+            " The shaded days are days the daily job did not run. Their readings were worked"
+            " out afterwards from archived data and are not counted in the season table."
         )
     body = f"""
 <p style='font-size:16px'><b>{head}</b> for the forecasts issued on {issue.day} {issue:%B %Y}.</p>
