@@ -1121,9 +1121,18 @@ def test_backfill_refuses_a_future_day_and_stores_no_day_with_gaps(monkeypatch, 
     gaps = day_table(
         {"teso_kyoga": [None], "elgon": [False], "karamoja": [False], "adjumani": [False]}
     )
+    gaps["detail"] = ""  # the guard reads the result, not the text
     monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live: gaps)
-    with pytest.raises(SystemExit, match="not over"):
-        backfill.main(f"{datetime.now(UTC).year + 1}-10-01")
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 19, 12, tzinfo=UTC)
+
+    monkeypatch.setattr(backfill, "datetime", Clock)
+    for day in ("2026-11-19", "2026-11-20"):  # today: the daily job's day; and later
+        with pytest.raises(SystemExit, match="not over"):
+            backfill.main(day)
     with pytest.raises(SystemExit, match="not fully evaluated"):
-        backfill.main("2026-11-19")
+        backfill.main("2026-11-18")
     assert backfill_run == []

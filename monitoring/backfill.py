@@ -36,11 +36,10 @@ def main(day: str) -> None:
     if R.blob_exists(f"{R.OUT}/daily/{issue:%Y-%m-%d}.parquet"):
         raise SystemExit(f"{issue}: the daily job ran that day; nothing to fill in")
     out = R.evaluate_issue(issue, R.Inputs(), live=False)
-    s = R.zone_summary(out)
-    gaps = s[s.gaps != ""]
-    if len(gaps):  # the chart would show the closest of fewer triggers, unmarked
-        why = "; ".join(f"{r.zone}: {r.gaps}" for r in gaps.itertuples())
+    if out.met.isna().any():  # the chart would show the closest of fewer triggers, unmarked
+        why = "; ".join(sorted({f"{r.zone}: {r.detail}" for r in out[out.met.isna()].itertuples()}))
         raise SystemExit(f"{issue}: not fully evaluated, not stored; run it again ({why})")
+    s = R.zone_summary(out)
     R.write(out, R.BACKFILL)
     R.append(out, f"{R.BACKFILL}/season/{issue.year}.parquet")
     print(f"{issue}: " + ", ".join(f"{r.zone} {r.status}" for r in s.itertuples()))

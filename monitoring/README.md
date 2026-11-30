@@ -33,8 +33,9 @@ uv run python monitoring/backfill.py 2026-11-17             # a day the job did 
 ```
 
 `backfill.py` works out one issue day the daily job did not run (one day per process; it
-refuses a day the job ran). The email draws those days on its chart, shaded, and leaves them
-out of the season table and the run count.
+refuses a day the job ran, and today or later). The email draws those days on its chart, shaded,
+and leaves them out of the season table and the run count. A day with any trigger not evaluated is
+not stored; if a product is missing from the archive for good, that day stays a break in the chart.
 
 `daily.py` flags: `DRY_RUN` (default true: render to `monitoring/out/`, send and write nothing),
 `TEST_EMAIL` (default true: list 103, `[TEST]` subject), `LISTMONK_LIST_ID` (live list, required
