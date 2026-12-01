@@ -41,7 +41,8 @@ with a trigger not evaluated one more try, newest first, so the next
 day's chart has it (most often GloFAS, when EWDS delivered the issue late or with members
 missing). Each GloFAS request waits 20 minutes at most; once one uses the whole wait, the run asks
 EWDS for no more. No day is started later than 7 hours after the job's start. The email's chart and season table both cover the season
-since 1 October ("Season so far: 1 October to <issue day>"): the record plus every reading
+from its start (`notify.season_start`: 1 October, or a later day for a given year; 16 November in
+2026; "Season so far: 16 November to <issue day>"): the record plus every reading
 calculated later, without saying which ones were (`notify.with_later`: days the job did not run, and the places it could not
 evaluate on a day it ran, never replacing a reading it made). A day of the last two weeks with no
 reading of a zone shows as "readings missing". October 2026, before the job started, was calculated
