@@ -1348,6 +1348,17 @@ def test_a_recent_day_with_no_reading_at_all_shows_as_missing(monkeypatch):
     assert "readings missing for 6 November<" in notify.season_html(season)
 
 
+def test_season_heading_never_claims_days_the_table_lacks(monkeypatch):
+    monkeypatch.setattr(notify, "SEASON_START", (10, 1))
+    met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    day = day_table(met)  # 19 Nov, and the backfill store could not be read
+    _, body = notify.render(day, day, "chart.png")
+    assert "Season so far: 19 November to 19 November</h3>" in body
+    early = day.assign(issue_date=pd.Timestamp("2026-09-28"))  # a reading before 1 October
+    _, body = notify.render(day, pd.concat([early, day]), "chart.png")
+    assert "Season so far: 1 October to 19 November</h3>" in body
+
+
 def test_email_has_no_first_person_and_a_sized_chart():
     met = {"teso_kyoga": [False], "elgon": [True], "karamoja": [None], "adjumani": [False]}
     day = day_table(met)
@@ -1562,7 +1573,8 @@ def test_email_covers_the_season_without_naming_readings_calculated_later(monkey
     fills = only_gaps(evaluated(gap_day("2026-11-18")))
     history = pd.concat([history_days("2026-11-16"), fills], ignore_index=True)
     _, body = notify.render(today, season, "chart.png", history=history)
-    assert "Season so far: 1 October to 19 November</h3>" in body
+    # the first reading is 16 November (a day not run): the season starts there, not 1 October
+    assert "Season so far: 16 November to 19 November</h3>" in body
     assert "alculated later" not in body and "daily run" not in body
     caption = body.split("<img")[1].split("Today's results")[0]
     assert "Paler lines: zones shown for information." in caption

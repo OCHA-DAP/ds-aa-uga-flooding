@@ -222,7 +222,7 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
     ax.legend(
         fontsize=8,
         frameon=False,
-        ncol=3 if len(gap_days) else 4,  # with the missing-data entry, two rows: one is too wide
+        ncol=3,  # two rows: one row with the longer labels is wider than the plot
         columnspacing=1.2,
         handlelength=1.6,
         loc="upper left",
@@ -568,12 +568,15 @@ def render(
     h = "style='font-size:15px;margin:20px 0 6px'"
     caption = "Paler lines: zones shown for information." if PARTNER_LED else ""
     caption += " For a trigger with a rain and a soil-moisture condition, the chart shows the rain."
-    start = pd.Timestamp(issue.year, *SEASON_START)
+    table = with_later(season, history if later is None else later)
+    # from 1 October, or from the first day with readings if the season holds no earlier ones
+    # (the backfill store could not be read): the heading never claims days the table lacks
+    start = max(pd.Timestamp(issue.year, *SEASON_START), pd.Timestamp(table.issue_date.min()))
     body = f"""
 <p style='font-size:16px'><b>{head}</b> for the forecasts issued on {issue.day} {issue:%B %Y}.</p>
 {partner_note()}
 <h3 {h}>Season so far: {start.day} {start:%B} to {issue.day} {issue:%B}</h3>
-{season_html(with_later(season, history if later is None else later))}
+{season_html(table)}
 <p style='margin:12px 0 0'><img src='{chart_url}' width='760'
 alt='closest reading to threshold by zone' style='width:100%;max-width:760px;height:auto'></p>
 <p style='font-size:12px;color:#666;margin-top:0;max-width:760px'>{caption.strip()}</p>

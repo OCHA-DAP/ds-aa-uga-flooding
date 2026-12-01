@@ -124,9 +124,9 @@ def fill_gaps(
 
 
 def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> list[date]:
-    """For the daily job, after its email: one try per earlier issue day that the next day's
-    email draws (notify.RECENT_DAYS) whose record (`season`) has a trigger not evaluated and not
-    yet filled, newest first. Once a GloFAS fill uses its whole FILL_WAIT (EWDS stalled), no more
+    """For the daily job, after its email: one try per earlier issue day of the last two weeks
+    (notify.RECENT_DAYS) whose record (`season`) has a trigger not evaluated and not yet filled,
+    newest first. Once a GloFAS fill uses its whole FILL_WAIT (EWDS stalled), no more
     GloFAS this run. Never raises; returns the days it filled."""
     from monitoring import notify
 
