@@ -8,10 +8,8 @@ The day is evaluated with the current code on the archived products, as monitori
 (CPC soil moisture of the day before the issue; every Lake Kyoga pass up to the issue day). It is
 stored under private/monitoring/backfill/, apart from the operational record. On a day the job ran,
 only the triggers the record has not evaluated are stored; every reading the job made that day
-stays as it is. The email draws the backfilled readings of the last two weeks (notify.RECENT_DAYS)
-on the chart and names them in the caption; older ones are kept but not drawn. Its season table
-counts the filled places of the days the job ran (notify.with_later), never the days it did not
-run.
+stays as it is. The email's chart and season table count them with the record (notify.with_later), so
+both cover the season since 1 October; the email does not say which readings were calculated later.
 
 The daily job fills its own gaps (fill_recent_gaps): after the day's email, it tries once per
 earlier issue day of the last two weeks that still has a trigger not evaluated, so the next day's
@@ -126,9 +124,9 @@ def fill_gaps(
 
 
 def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> list[date]:
-    """For the daily job, after its email: one try per earlier issue day that the next day's
-    email draws (notify.RECENT_DAYS) whose record (`season`) has a trigger not evaluated and not
-    yet filled, newest first. Once a GloFAS fill uses its whole FILL_WAIT (EWDS stalled), no more
+    """For the daily job, after its email: one try per earlier issue day of the last two weeks
+    (notify.RECENT_DAYS) whose record (`season`) has a trigger not evaluated and not yet filled,
+    newest first. Once a GloFAS fill uses its whole FILL_WAIT (EWDS stalled), no more
     GloFAS this run. Never raises; returns the days it filled."""
     from monitoring import notify
 
