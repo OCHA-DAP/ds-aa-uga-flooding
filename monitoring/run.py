@@ -39,7 +39,8 @@ from src.zones import load_adm2
 GLOFAS_CACHE = ROOT / "data" / "glofas" / "raw" / "forecast_monitoring"
 OUT = f"{PROJECT_PREFIX}/private/monitoring"  # operational record, written by daily.py
 REPLAY = f"{OUT}/replay"
-BACKFILL = f"{OUT}/backfill"  # days the job did not run, calculated later (backfill.py)
+BACKFILL = f"{OUT}/backfill"  # calculated later (backfill.py): days the job did not run, and
+# the triggers a run could not evaluate on the day
 SEASON_MONTHS = (10, 11, 12)
 ZONE_ORDER = ("teso_kyoga", "elgon", "karamoja", "adjumani")
 
@@ -162,20 +163,22 @@ def glofas_version_status() -> str:
 _NUDGE: dict[date, int] = {}  # per issue, kept across daily.py waits: never re-ask an area
 
 
-def glofas_issue(issue: date, attempts: int = 1):
+def glofas_issue(issue: date, attempts: int = 1, deadline: datetime | None = None):
     """The forecast for one issue: from a cached file if there is one, else from EWDS. A partial
     issue (fewer than 51 members) is deleted and requested again with a newly nudged area; the
     nudge keeps counting across calls, since EWDS serves a cached partial product back to any
     area it has already seen. One request per call by default: daily.py calls again every
-    RETRY_MINUTES, and the account's EWDS queue is shared with other live monitors."""
+    RETRY_MINUTES, and the account's EWDS queue is shared with other live monitors. `deadline`
+    replaces glofas_deadline(issue) (backfill.py gives each filled day its own)."""
     da = _cached(issue)
     offline = os.getenv("GLOFAS_OFFLINE", "").lower() == "true"  # replay from the cache only
     if da is not None and (offline or int(da.lead_day.max()) >= ev.TESO_STEPS):
         return on_grid(da)
     if offline:
         return None
-    if datetime.now(UTC) >= glofas_deadline(issue):
-        raise TimeoutError(f"past the GloFAS deadline ({glofas_deadline(issue):%d %b %H:%M} UTC)")
+    deadline = deadline or glofas_deadline(issue)
+    if datetime.now(UTC) >= deadline:
+        raise TimeoutError(f"past the GloFAS deadline ({deadline:%d %b %H:%M} UTC)")
     if retired := glofas_v4_retired():  # replays too: never fetch a non-v4 issue
         raise RuntimeError(f"operational GloFAS is no longer v4 ({', '.join(retired)} is legacy)")
     path = GLOFAS_CACHE / f"glofas_fc_{issue:%Y-%m-%d}_{issue:%d}.zip"
@@ -184,7 +187,7 @@ def glofas_issue(issue: date, attempts: int = 1):
         k = _NUDGE.get(issue, 0)
         _NUDGE[issue] = k + 1
         try:
-            feeds.download_glofas(issue, path, nudge=k, deadline=glofas_deadline(issue))
+            feeds.download_glofas(issue, path, nudge=k, deadline=deadline)
         except TimeoutError:
             raise  # reported as "GloFAS failed (TimeoutError)": no point asking again today
         except Exception as err:  # noqa: BLE001 - not published yet, or EWDS down: reported
@@ -262,6 +265,7 @@ def evaluate_issue(
     inp: Inputs,
     live: bool,
     rain72: pd.DataFrame | None = None,
+    gl_deadline: datetime | None = None,
 ) -> pd.DataFrame:
     ts = pd.Timestamp(issue)
     parts = []
@@ -277,7 +281,12 @@ def evaluate_issue(
             "legacy version); the GloFAS thresholds are v4 and must be refitted"
         )
     else:
-        q, err = _try("GloFAS", lambda: glofas_issue(issue))
+        q, err = _try(
+            "GloFAS",
+            lambda: (
+                glofas_issue(issue, deadline=gl_deadline) if gl_deadline else glofas_issue(issue)
+            ),
+        )
         gl_why = err or "GloFAS issue not available"
     if q is not None and (n := ev.members_present(q)) < ev.N_MEMBERS:
         q, gl_why = None, f"GloFAS issue incomplete ({n} of {ev.N_MEMBERS} members)"
@@ -387,15 +396,20 @@ def main(start: str, end: str | None = None) -> None:
 
 
 def backfilled(season: pd.DataFrame, days: int | None = None) -> pd.DataFrame | None:
-    """Days calculated later (monitoring/backfill.py) that the operational record does not
-    hold, up to its last day and, with `days`, within that many days of it (today included):
-    the email draws them on its chart only."""
+    """Readings calculated later (monitoring/backfill.py) that the operational record does not
+    hold: whole days the job did not run, and the triggers a run could not evaluate on the day
+    (only where the record has that trigger not evaluated). Up to the record's last day and,
+    with `days`, within that many days of it (today included): the email draws them on its
+    chart only."""
     last = pd.Timestamp(season.issue_date.max())
     blob = f"{BACKFILL}/season/{last.year}.parquet"
     if not blob_exists(blob):
         return None
     b = stratus.load_parquet_from_blob(blob, stage="dev")
-    keep = ~b.issue_date.isin(season.issue_date.unique()) & (b.issue_date <= last)
+    key = ["issue_date", "zone", "trigger"]
+    gaps = pd.MultiIndex.from_frame(season.loc[season.met.isna(), key].drop_duplicates())
+    keep = ~b.issue_date.isin(season.issue_date.unique()) | b.set_index(key).index.isin(gaps)
+    keep &= b.issue_date <= last
     if days is not None:
         keep &= b.issue_date > last - pd.Timedelta(days=days)
     return b[keep]
