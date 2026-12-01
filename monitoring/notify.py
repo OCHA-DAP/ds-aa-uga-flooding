@@ -435,7 +435,7 @@ def season_html(season: pd.DataFrame) -> str:
         # so one bad day does not keep the cell yellow all season.
         style = _GAP if state == "not met" and r.recent_gaps else _state_style(state)
         why = (
-            "<br><span style='font-size:11px;font-weight:normal'>no reading for "
+            "<br><span style='font-size:11px;font-weight:normal'>readings missing for "
             f"{_days_text(gap_days[r.zone])}</span>"
             if style == _GAP and state == "not met"
             else ""

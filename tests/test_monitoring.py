@@ -831,10 +831,10 @@ def test_email_colours_met_red_not_met_green_gaps_yellow():
     # evaluated on both days, but a place was missing each day: never green, and says why
     assert season_cell("adjumani", notify._GAP, "not met<")
     assert (
-        "not met<br><span style='font-size:11px;font-weight:normal'>no reading for"
+        "not met<br><span style='font-size:11px;font-weight:normal'>readings missing for"
         " 18 to 19 November<" in season
     )
-    assert season.count("no reading for") == 1  # not on green or "not evaluated"
+    assert season.count("readings missing for") == 1  # not on green or "not evaluated"
 
     assert today_cell("teso_kyoga", notify._NOT_MET, "not met")
     assert today_cell("elgon", notify._MET, "provisionally met")
@@ -1202,14 +1202,14 @@ def test_a_season_cell_is_yellow_only_for_gaps_in_the_last_two_weeks():
         t = notify.season_table(season).set_index("zone").loc["adjumani"]
         html = notify.season_html(season)
         row = html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0]
-        return t.days_with_gaps, t.recent_gaps, notify._GAP in row, "no reading for" in row
+        return t.days_with_gaps, t.recent_gaps, notify._GAP in row, "readings missing for" in row
 
     assert adjumani(pd.concat([old, today])) == (1, 0, False, False)  # counted, not yellow
     html = notify.season_html(pd.concat([old, today]))
     assert html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0].endswith(">0</td>")
     assert adjumani(pd.concat([edge, today])) == (1, 1, True, True)
     html = notify.season_html(pd.concat([old, edge, today]))  # one old gap, one recent
-    assert "no reading for 6 November</span>" in html  # the old gap not named
+    assert "readings missing for 6 November</span>" in html  # the old gap not named
 
 
 def test_season_table_counts_readings_calculated_later_for_a_day_the_job_ran():
@@ -1239,7 +1239,7 @@ def test_season_table_counts_readings_calculated_later_for_a_day_the_job_ran():
     season2 = pd.concat([two, today], ignore_index=True)
     part = two[(two.zone == "adjumani") & (two.trigger != "lake")].assign(met=False)
     html = row(notify.season_html(notify.with_later(season2, part)))
-    assert notify._GAP in html and "no reading for 18 November" in html
+    assert notify._GAP in html and "readings missing for 18 November" in html
 
 
 def test_later_readings_never_replace_a_place_the_job_evaluated_on_the_day(tmp_path, monkeypatch):
