@@ -29,7 +29,14 @@ on the dev blob.
 uv run python monitoring/static.py                          # once, or after a threshold change
 uv run python monitoring/run.py 2026-10-01 2026-11-18       # replay a range (archived feeds)
 uv run python monitoring/daily.py                           # today; DRY_RUN=true by default
+uv run python monitoring/backfill.py 2026-11-17             # a day the job did not run (chart only)
 ```
+
+`backfill.py` works out one issue day the daily job did not run (one day per process; it
+refuses a day the job ran, and today or later). The email draws those of the last two weeks
+(`notify.RECENT_DAYS`) on its chart like the others, names them in the chart caption, and leaves
+them out of the season table and the run count; older backfilled days are kept but not drawn. A day with any trigger not evaluated is
+not stored; if a product is missing from the archive for good, that day stays a break in the chart.
 
 `daily.py` flags: `DRY_RUN` (default true: render to `monitoring/out/`, send and write nothing),
 `TEST_EMAIL` (default true: list 103, `[TEST]` subject), `LISTMONK_LIST_ID` (live list, required
@@ -41,6 +48,7 @@ when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45).
 - `private/monitoring/season/{year}.parquet`, `{year}_zones.parquet`: the season so far
 - `private/monitoring/sent/{issue}.json`: a live email went out for that issue
 - `private/monitoring/replay/`: replays (`run.py`), kept apart from the operational record
+- `private/monitoring/backfill/`: days the job did not run, calculated later (`backfill.py`); chart only
 - `monitoring/static/teso_units.parquet`, `monitoring/config/thresholds.csv`,
   `private/monitoring/elgon_t2_cells.parquet`: fixed inputs
 
@@ -50,9 +58,10 @@ when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45).
 data until 15:45 UTC, and for a GloFAS request EWDS has already accepted until 17:30 UTC
 (`glofas_deadline_utc`), so the email can arrive as late as about 17:30 UTC. Defaults are safe:
 `dry_run` true, `test_email` true. Only the prod target sends live, to Listmonk list 148
-"Uganda Monitoring" (since 25 Nov 2026). A dev deploy with its defaults cannot; a manual run with
-overridden parameters can, so check the parameters before "Run now".
+"Uganda Monitoring". A dev deploy with its defaults cannot; a manual run with overridden
+parameters can, so check the parameters before "Run now".
 
-Before re-running a failed live run, look in Listmonk for a campaign named `uga-floods-{issue}`.
-If it is running or finished, the email went out: do not re-run live (a re-run with
-`test_email=true` refills the record and sends `[TEST]` to list 5 only).
+Before re-running a failed live run, look in Listmonk for a campaign named `uga-floods-{issue}`
+(a test send is `[test] uga-floods-{issue}`). If it is running or finished, the email went out:
+do not re-run live (a re-run with `test_email=true` refills the record and sends `[TEST]` to
+list 150 only).

@@ -266,7 +266,22 @@ def test_headline_never_says_not_met_when_a_zone_was_not_evaluated():
     met = day_table(
         {"teso_kyoga": [False], "elgon": [True], "karamoja": [False], "adjumani": [False]}
     )
-    assert "Trigger met: Mount Elgon" in notify.render(met, met, "chart.png")[0]
+    # a partner-led zone is only provisionally met; ours is met; both are named apart
+    assert "| Provisionally met: Mount Elgon" in notify.render(met, met, "chart.png")[0]
+    ours = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [True], "adjumani": [False]}
+    )
+    assert notify.render(ours, ours, "chart.png")[0].endswith("| Trigger met: Karamoja")
+    both = day_table(
+        {"teso_kyoga": [True], "elgon": [True], "karamoja": [True], "adjumani": [False]}
+    )
+    assert notify.render(both, both, "chart.png")[0].endswith(
+        "| Trigger met: Karamoja; provisionally met: Teso / Lake Kyoga, Mount Elgon"
+    )
+    table = notify.results_html(both)
+    assert table.count(">MET<") == 1 and table.count(">provisionally met<") == 2
+    season = notify.season_html(both)
+    assert season.count(">first met ") == 1 and season.count(">first provisionally met ") == 2
 
 
 def test_env_flags_are_strict(monkeypatch):
@@ -291,6 +306,7 @@ class FakeClient:
 
     def create_campaign(self, *, name, subject, body, list_ids=None, template_id=8):
         FakeClient.calls.append(("create", name, subject, list_ids))
+        FakeClient.last_body = body
         return 1
 
     def send_campaign(self, campaign_id, *, skip_confirmation=False):
@@ -306,6 +322,7 @@ def fake_listmonk(monkeypatch, tmp_path):
 
     FakeClient.calls = []
     FakeClient.delivered = 1
+    FakeClient.last_body = None
     monkeypatch.setattr(lm, "ListmonkClient", FakeClient)
     monkeypatch.setattr(notify.time, "sleep", lambda s: None)
     monkeypatch.setattr(notify, "OUT_DIR", tmp_path)
@@ -752,8 +769,8 @@ def test_email_tables_for_a_met_day_and_a_day_with_gaps():
         {"teso_kyoga": [False], "elgon": [True], "karamoja": [None], "adjumani": [False]}
     )
     _, body = notify.render(met, met, "chart.png")
-    assert body.count("<table") == 2
-    assert ">MET<" in body and ">not evaluated<" in body
+    assert body.count("<table") == 3  # the note on the grey zones, season, today's results
+    assert ">provisionally met<" in body and ">not evaluated<" in body
     assert "Days met" in body and "Today's results" in body
 
 
@@ -769,21 +786,27 @@ def test_email_colours_met_red_not_met_green_gaps_yellow():
     season, today = body.split("Today's results")
 
     def season_cell(zone, style, state):
-        label = notify.ZONE_LABEL[zone]
-        return f"{label}</td><td style='{notify._TD};{style}'>{state}" in season
+        label = re.escape(notify.ZONE_LABEL[zone])
+        cell = re.escape(f"</td><td style='{notify._TD};{style}'>{state}")
+        return re.search(f">{label}(<br><span[^>]*>[^<]*</span>)?{cell}", season) is not None
 
     def today_cell(zone, style, state):
         cell = f"{zone} trigger</td><td style='{notify._TD};border-bottom:none;{style}'>{state}<"
         return cell in today
 
     assert season_cell("teso_kyoga", notify._NOT_MET, "not met<")
-    assert season_cell("elgon", notify._MET, "first met")
+    assert season_cell("elgon", notify._MET, "first provisionally met")
     assert season_cell("karamoja", notify._GAP, "not evaluated<")
-    # evaluated on both days, but a place was missing each day: never green
+    # evaluated on both days, but a place was missing each day: never green, and says why
     assert season_cell("adjumani", notify._GAP, "not met<")
+    assert (
+        "not met<br><span style='font-size:11px;font-weight:normal'>data missing on 2 days in"
+        " the last two weeks<" in season
+    )
+    assert season.count("data missing on") == 1  # not on the green "not met" or the "not evaluated"
 
     assert today_cell("teso_kyoga", notify._NOT_MET, "not met")
-    assert today_cell("elgon", notify._MET, "MET")
+    assert today_cell("elgon", notify._MET, "provisionally met")
     assert today_cell("karamoja", notify._GAP, "not evaluated")
     assert today_cell("adjumani", notify._GAP, "not met (1 of 2 places not evaluated)")
 
@@ -820,18 +843,375 @@ def test_email_reading_takes_result_colour_threshold_italic():
         "karamoja trigger",
         "adjumani trigger",
     }
+    # Teso and Elgon are partner-led: their unfilled cells are grey
     expected = {
         "teso_kyoga trigger": ("not met", notify._NOT_MET, notify._NOT_MET),
-        "elgon trigger": ("MET", notify._MET, notify._MET),
-        "elgon t3 trigger": ("not met", notify._NOT_MET, ""),
+        "elgon trigger": ("provisionally met", notify._MET, notify._MET),
+        "elgon t3 trigger": ("not met", notify._NOT_MET, notify._PARTNER),
         "karamoja trigger": ("not evaluated", notify._GAP, notify._GAP),
         "adjumani trigger": ("not met (1 of 2 places not evaluated)", notify._GAP, notify._GAP),
     }
     for trig, (state, st, rst) in expected.items():
         r = rows[trig]
         assert (r["state"], r["st"], r["rst"]) == (state, st, rst), trig
-        assert r["tst"] == notify._THRESHOLD, trig
+        grey = f";{notify._PARTNER}" if trig.split()[0] in notify.PARTNER_LED else ""
+        assert r["tst"] == notify._THRESHOLD + grey, trig
     assert "font-style:italic" in notify._THRESHOLD
     assert rows["karamoja trigger"]["reading"] == "n/a"
     teso = rows["teso_kyoga trigger"]
     assert (teso["reading"], teso["threshold"]) == ("39.7 mm in 5 days", "40.2 mm in 5 days")
+
+
+def test_partner_led_zones_are_grey_and_keep_their_result_colours(monkeypatch):
+    assert set(notify.PARTNER_LED) == {"teso_kyoga", "elgon"}
+    met = {"teso_kyoga": [False], "elgon": [True], "karamoja": [None], "adjumani": [False]}
+    day = day_table(met)
+    _, body = notify.render(day, day, "chart.png")
+    note = body.split("Season so far")[0]
+    assert "Teso / Lake Kyoga and Mount Elgon are in grey" in note
+    assert (
+        "the Uganda Red Cross Society (URCS) for Teso / Lake Kyoga and FAO for Mount Elgon" in note
+    )
+    assert "for information only" in note
+    assert "should be confirmed with that zone's organisation" in note
+    assert "The paler lines are the zones shown for information" in body
+
+    results, season = notify.results_html(day), notify.season_html(day)
+
+    def at(html, zone):
+        return html.index(f">{notify.ZONE_LABEL[zone]}<")
+
+    def rows_of(html, zone):
+        """The table rows from zone's first cell up to the next zone's, whatever the order."""
+        start = html.rindex("<tr>", 0, at(html, zone))
+        after = [at(html, z) for z in notify.ZONE_LABEL if at(html, z) > start]
+        nxt = min((i for i in after if i > at(html, zone)), default=None)
+        end = len(html) - len("</table>") if nxt is None else html.rindex("<tr>", 0, nxt)
+        return html[start:end]
+
+    # the grey zones come last, in both tables
+    for html in (results, season):
+        order = sorted(notify.ZONE_LABEL, key=lambda z: at(html, z))
+        assert order == ["karamoja", "adjumani", "teso_kyoga", "elgon"]
+
+    for z in notify.ZONE_LABEL:
+        for html in (results, season):
+            grey = notify._PARTNER in rows_of(html, z)
+            assert grey == (z in notify.PARTNER_LED), z
+    # in a grey zone every cell is grey but the result and reading, which keep their colour
+    coloured = (notify._MET, notify._NOT_MET, notify._GAP)
+    for z in notify.PARTNER_LED:
+        for html in (results, season):
+            for style in re.findall(r"<td[^>]* style='([^']*)'", rows_of(html, z)):
+                assert notify._PARTNER in style or style.endswith(coloured), (z, style)
+    elgon = rows_of(results, "elgon")
+    # the result cell is not greyed, and says provisionally met
+    assert f"border-bottom:none;{notify._MET}'>provisionally met<" in elgon
+    assert f"white-space:nowrap;{notify._MET}'>" in elgon  # nor the reading
+    assert "confirm with FAO" in elgon and "confirm with URCS" in rows_of(season, "teso_kyoga")
+
+    # the other zones' rows are unchanged by the partner styling
+    monkeypatch.setattr(notify, "PARTNER_LED", {})
+    for html, before in ((results, notify.results_html(day)), (season, notify.season_html(day))):
+        assert notify._PARTNER not in before
+        for z in ("karamoja", "adjumani"):
+            assert rows_of(html, z) == rows_of(before, z), z
+    _, plain = notify.render(day, day, "chart.png")
+    assert "in grey" not in plain and "paler lines" not in plain
+
+
+def test_chart_draws_partner_led_zones_pale_but_a_reading_at_threshold_in_full(
+    monkeypatch, tmp_path
+):
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [True], "karamoja": [False], "adjumani": [False]}
+    )
+    day.loc[day.zone.eq("elgon"), "value"] = 3.0  # 150 % of its threshold
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "c.png")
+    lines = figs[0].axes[0].get_lines()
+    by_label = {ln.get_label(): ln for ln in lines}
+    assert by_label["Mount Elgon (FAO)"].get_alpha() == 0.4
+    assert by_label["Teso / Lake Kyoga (URCS)"].get_alpha() == 0.4
+    assert by_label["Karamoja"].get_alpha() == 1.0
+    elgon = [ln for ln in lines if ln.get_color() == notify.ZONE_COLOR["elgon"]]
+    full = [ln for ln in elgon if ln.get_alpha() is None]
+    assert [list(ln.get_ydata()) for ln in full] == [[150.0]]
+
+
+def history_days(*days: str, met_on: str | None = None) -> pd.DataFrame:
+    """Backfilled days: Karamoja at 80 % of its threshold (met on `met_on`), others not met."""
+    parts = []
+    for d in days:
+        h = day_table(
+            {
+                "teso_kyoga": [False],
+                "elgon": [False],
+                "karamoja": [d == met_on],
+                "adjumani": [False],
+            }
+        )
+        h["issue_date"] = pd.Timestamp(d)
+        h.loc[h.zone.eq("karamoja"), "value"] = 1.6
+        parts.append(h)
+    return pd.concat(parts, ignore_index=True)
+
+
+def test_chart_draws_backfilled_days_like_the_record(monkeypatch, tmp_path):
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "a.png")
+    notify.chart(day, tmp_path / "b.png", history_days("2026-11-17", "2026-11-18"))
+    plain, both = (f.axes[0] for f in figs)
+    k = next(ln for ln in both.get_lines() if ln.get_label() == "Karamoja")
+    assert list(k.get_ydata()) == [80.0, 80.0, 50.0]  # the two backfilled days, then the record
+    legend = [[t.get_text() for t in a.get_legend().get_texts()] for a in (plain, both)]
+    assert legend[0] == legend[1] and len(both.patches) == 0  # no extra entry, no shading
+
+
+def test_chart_breaks_the_line_on_a_day_with_no_reading(monkeypatch, tmp_path):
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )  # 19 Nov
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "c.png", history_days("2026-11-17"))
+    k = next(ln for ln in figs[0].axes[0].get_lines() if ln.get_label() == "Karamoja")
+    y = list(k.get_ydata())
+    assert y[0] == 80.0 and np.isnan(y[1]) and y[2] == 50.0  # 18 Nov is missing, not bridged
+    (band,) = figs[0].axes[0].patches  # the day with no run is marked as data missing
+    start = notify.mdates.num2date(band.get_x()).replace(tzinfo=None)
+    assert pd.Timestamp(start) == pd.Timestamp("2026-11-17 12:00")
+
+
+def test_backfilled_days_are_on_the_chart_only(monkeypatch):
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    history = history_days("2026-11-17", "2026-11-18", met_on="2026-11-17")
+    subject, body = notify.render(day, day, "chart.png", history=history)
+    plain_subject, without = notify.render(day, day, "chart.png")
+    assert "1 daily run since\n19 November" in body and "1 daily run since\n19 November" in without
+    assert "readings for 17 to 18 November were calculated later" in body
+    assert "calculated later" not in without
+    assert subject == plain_subject  # a met backfilled day is not today's headline
+    assert notify.season_html(day) in body and "first met" not in body
+
+
+def test_backfilled_keeps_only_the_days_the_record_lacks(monkeypatch):
+    season = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )  # 19 Nov
+    stored = history_days("2026-11-17", "2026-11-19", "2026-11-20")
+    read = []
+    monkeypatch.setattr(R, "blob_exists", lambda blob: True)
+    monkeypatch.setattr(
+        R.stratus, "load_parquet_from_blob", lambda blob, stage: read.append(blob) or stored
+    )
+    out = R.backfilled(season)
+    assert sorted(out.issue_date.unique()) == [pd.Timestamp("2026-11-17")]
+    assert read == [f"{R.BACKFILL}/season/2026.parquet"]
+    monkeypatch.setattr(R, "blob_exists", lambda blob: False)
+    assert R.backfilled(season) is None
+
+
+def test_backfill_refuses_a_day_the_job_ran(monkeypatch):
+    from monitoring import backfill
+
+    monkeypatch.setattr(R, "blob_exists", lambda blob: "/daily/2026-11-19" in blob)
+    monkeypatch.setattr(R, "Inputs", lambda: pytest.fail("evaluated a day the job ran"))
+    with pytest.raises(SystemExit, match="the daily job ran"):
+        backfill.main("2026-11-19")
+    with pytest.raises(SystemExit, match="outside"):
+        backfill.main("2026-09-30")
+
+
+def test_send_puts_the_backfilled_days_on_the_chart(monkeypatch, fake_listmonk):
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    history = history_days("2026-11-17")
+    seen = []
+    real = notify.chart
+    monkeypatch.setattr(notify, "chart", lambda s, p, h=None: seen.append(h) or real(s, p, h))
+    out = notify.send(day, day, history=history)
+    assert seen[0] is history and "calculated later" in Path(out["html"]).read_text()
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("TEST_EMAIL", "true")
+    monkeypatch.delenv("LISTMONK_LIST_ID", raising=False)
+    notify.send(day, day, history=history)  # the path the job takes
+    assert seen[1] is history and "calculated later" in fake_listmonk.last_body
+
+
+@pytest.fixture
+def daily_run(monkeypatch):
+    """daily.main on a past issue in dry-run mode: nothing waits, nothing is written or sent."""
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    sent = {}
+    monkeypatch.setenv("MONITORING_DATE", "2026-11-19")
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    monkeypatch.setattr(R, "Inputs", lambda: None)
+    monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live: day)
+    monkeypatch.setattr(R, "blob_exists", lambda blob: False)
+    monkeypatch.setattr(R, "glofas_version_status", lambda: "checked")
+    monkeypatch.setattr(R, "glofas_v4_retired", list)
+    monkeypatch.setattr(
+        notify, "send", lambda d, s, **kw: sent.update(kw, season=s) or {"sent": False}
+    )
+    return sent
+
+
+def test_daily_passes_the_backfilled_days_to_the_email(monkeypatch, daily_run):
+    history = history_days("2026-11-17")
+    asked = []
+    monkeypatch.setattr(R, "backfilled", lambda season, days: asked.append(days) or history)
+    daily.main()
+    assert daily_run["history"] is history and asked == [notify.RECENT_DAYS]
+    assert list(daily_run["season"].issue_date.unique()) == [ISSUE]  # the record only
+
+
+def test_daily_sends_without_the_backfill_when_it_cannot_be_read(monkeypatch, daily_run):
+    def broken(season, days):
+        raise OSError("blob down")
+
+    monkeypatch.setattr(R, "backfilled", broken)
+    daily.main()
+    assert "history" in daily_run and daily_run["history"] is None
+
+
+@pytest.fixture
+def backfill_run(monkeypatch):
+    """backfill.main with no blob and no feeds: returns the blob names it writes."""
+    written = []
+    monkeypatch.setattr(R, "blob_exists", lambda blob: False)
+    monkeypatch.setattr(R, "Inputs", lambda: None)
+    monkeypatch.setattr(
+        R.stratus, "upload_parquet_to_blob", lambda df, blob, stage=None: written.append(blob)
+    )
+    return written
+
+
+def test_backfill_writes_only_under_the_backfill_prefix(monkeypatch, backfill_run):
+    from monitoring import backfill
+
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    monkeypatch.setattr(
+        R, "evaluate_issue", lambda issue, inp, live: pytest.fail("live") if live else day
+    )
+    backfill.main("2026-11-19")
+    assert backfill_run and all(b.startswith(R.BACKFILL + "/") for b in backfill_run)
+    assert {b.removeprefix(R.BACKFILL) for b in backfill_run} == {
+        "/daily/2026-11-19.parquet",
+        "/season/2026.parquet",
+    }
+
+
+def test_backfill_refuses_a_future_day_and_stores_no_day_with_gaps(monkeypatch, backfill_run):
+    from monitoring import backfill
+
+    gaps = day_table(
+        {"teso_kyoga": [None], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )
+    gaps["detail"] = ""  # the guard reads the result, not the text
+    monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live: gaps)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 19, 12, tzinfo=UTC)
+
+    monkeypatch.setattr(backfill, "datetime", Clock)
+    for day in ("2026-11-19", "2026-11-20"):  # today: the daily job's day; and later
+        with pytest.raises(SystemExit, match="not over"):
+            backfill.main(day)
+    with pytest.raises(SystemExit, match="not fully evaluated"):
+        backfill.main("2026-11-18")
+    assert backfill_run == []
+
+
+def test_backfilled_days_in_words():
+    days = pd.Series(pd.to_datetime(["2026-11-01", "2026-11-02", "2026-11-23", "2026-12-05"]))
+    assert notify._days_text(days) == "1 to 2 November, 23 November and 5 December"
+    days = pd.Series(pd.to_datetime(["2026-10-30", "2026-10-31", "2026-11-01"]))
+    assert notify._days_text(days) == "30 October to 1 November"
+    assert notify._days_text(pd.Series(pd.to_datetime(["2026-11-17"]))) == "17 November"
+    days = pd.Series(pd.to_datetime(["2026-11-03", "2026-11-01", "2026-11-02", "2026-11-01"]))
+    assert notify._days_text(days) == "1 to 3 November"  # unsorted, repeated rows
+
+
+def test_a_season_cell_is_yellow_only_for_gaps_in_the_last_two_weeks():
+    met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    today = day_table(met)  # 19 Nov
+    gap = day_table(met | {"adjumani": [None]})
+    old, edge = gap.copy(), gap.copy()
+    old["issue_date"] = ISSUE - pd.Timedelta(days=notify.RECENT_DAYS)  # 5 Nov: 15 days ago
+    edge["issue_date"] = ISSUE - pd.Timedelta(days=notify.RECENT_DAYS - 1)  # 6 Nov: in
+
+    def adjumani(season):
+        t = notify.season_table(season).set_index("zone").loc["adjumani"]
+        html = notify.season_html(season)
+        row = html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0]
+        return t.days_with_gaps, t.recent_gaps, notify._GAP in row, "data missing" in row
+
+    assert adjumani(pd.concat([old, today])) == (1, 0, False, False)  # counted, not yellow
+    html = notify.season_html(pd.concat([old, today]))
+    assert html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0].endswith(">1</td>")
+    assert adjumani(pd.concat([edge, today])) == (1, 1, True, True)
+    html = notify.season_html(pd.concat([old, edge, today]))  # one old gap, one recent
+    assert "data missing on 1 day in the last two weeks" in html
+
+
+def test_backfilled_keeps_only_the_last_two_weeks(monkeypatch):
+    season = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )  # 19 Nov
+    stored = history_days("2026-11-05", "2026-11-06", "2026-11-18")
+    monkeypatch.setattr(R, "blob_exists", lambda blob: True)
+    monkeypatch.setattr(R.stratus, "load_parquet_from_blob", lambda blob, stage: stored)
+    out = R.backfilled(season, days=14)
+    assert sorted(out.issue_date.unique()) == [
+        pd.Timestamp("2026-11-06"),
+        pd.Timestamp("2026-11-18"),
+    ]
+
+
+def test_chart_marks_days_with_missing_data_lightly(monkeypatch, tmp_path):
+    met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    day = day_table(met)
+    gap = day_table(met | {"teso_kyoga": [None]})
+    gap["issue_date"] = ISSUE - pd.Timedelta(days=1)
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "a.png")
+    notify.chart(pd.concat([gap, day]), tmp_path / "b.png")
+    clean, marked = (f.axes[0] for f in figs)
+    assert len(clean.patches) == 0 and "data missing" not in [
+        t.get_text() for t in clean.get_legend().get_texts()
+    ]
+    assert len(marked.patches) == 1  # one band, centred on 18 Nov
+    start = notify.mdates.num2date(marked.patches[0].get_x()).replace(tzinfo=None)
+    assert pd.Timestamp(start) == pd.Timestamp("2026-11-17 12:00")
+    assert marked.get_legend().get_texts()[-1].get_text() == "data missing"
+
+
+def test_chart_spans_the_days_plotted_not_the_whole_window(monkeypatch, tmp_path):
+    day = day_table(
+        {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    )  # 19 Nov
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "c.png", history_days("2026-11-10"))
+    lo, hi = (
+        pd.Timestamp(d.replace(tzinfo=None))
+        for d in notify.mdates.num2date(figs[0].axes[0].get_xlim())
+    )
+    assert (lo, hi) == (pd.Timestamp("2026-11-09"), pd.Timestamp("2026-11-20"))
