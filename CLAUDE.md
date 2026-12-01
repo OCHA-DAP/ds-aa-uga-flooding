@@ -68,7 +68,7 @@ report per-trigger and combined return periods.
   in disguise and was chosen after seeing 2023 — not recommended; the lake leg alone, stated as "the
   Nile is already high", is. `raise_threshold` now stays at the frequency level when there is no
   catch of >= 5,000 affected (it had parked Karamoja's bar 0.03 mm under a 140-affected card).
-- Monitoring does not exist yet. CHIRPS-GEFS v2 (every rain threshold's calibration base) was
+- Monitoring has run daily since 25 Nov 2026 (`monitoring/`, see its README). CHIRPS-GEFS v2 (every rain threshold's calibration base) was
   discontinued 1 Jul 2026; CHIRPS3-GEFS at data.chc.ucsb.edu/products/CHIRPS-GEFS/v3/05_day/africa/
   data/YYYY/c3g_YYYY.MM.DD.tif is live with a 2001-2019 + 2021- hindcast — recalibrate before
   monitoring. Team FloodScan and IMERG rasters (prod blob, container raster) are current.

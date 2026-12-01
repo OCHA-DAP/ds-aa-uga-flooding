@@ -39,7 +39,8 @@ them out of the season table and the run count; older backfilled days are kept b
 not stored; if a product is missing from the archive for good, that day stays a break in the chart.
 
 `daily.py` flags: `DRY_RUN` (default true: render to `monitoring/out/`, send and write nothing),
-`TEST_EMAIL` (default true: list 103, `[TEST]` subject), `LISTMONK_LIST_ID` (live list, required
+`TEST_EMAIL` (default true: `[TEST]` subject, to `LISTMONK_TEST_LIST_ID`, default 103; the prod job
+uses 150), `LISTMONK_LIST_ID` (live list, required
 when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45).
 
 ## Blob (dev, `ds-aa-uga-flooding/`)
@@ -62,6 +63,8 @@ data until 15:45 UTC, and for a GloFAS request EWDS has already accepted until 1
 parameters can, so check the parameters before "Run now".
 
 Before re-running a failed live run, look in Listmonk for a campaign named `uga-floods-{issue}`
-(a test send is `[test] uga-floods-{issue}`). If it is running or finished, the email went out:
-do not re-run live (a re-run with `test_email=true` refills the record and sends `[TEST]` to
-list 150 only).
+(a test send is `[test] uga-floods-{issue}`). If it is running or finished, treat the email as
+sent and do not re-run live; Listmonk's own sent count is not reliable either way. A re-run with
+`test_email=true` sends `[TEST]` to list 150 only. Set `monitoring_date` to the failed issue day,
+since it defaults to the day the run starts. Only one run goes at a time (`max_concurrent_runs:
+1`), so a manual run still going at 10:00 UTC holds up that day's scheduled run.

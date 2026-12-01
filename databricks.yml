@@ -96,8 +96,9 @@ resources:
           level: CAN_MANAGE
 
       schedule:
-        # 10:00 UTC: CHIRPS3-GEFS publishes ~09:20 UTC; the script then waits for GloFAS on
-        # EWDS until 15:45 UTC. Oct-Dec only: the script exits outside the window.
+        # 10:00 UTC: CHIRPS3-GEFS publishes ~09:20 UTC; the script then waits for the day's data
+        # until 15:45 UTC, and for a GloFAS request EWDS has already accepted until 17:30 UTC
+        # (glofas_deadline_utc). Oct-Dec only: the script exits outside the window.
         quartz_cron_expression: "0 0 10 * 10-12 ?"
         timezone_id: UTC
         pause_status: PAUSED
