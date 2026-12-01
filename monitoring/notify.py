@@ -49,6 +49,16 @@ PARTNER_LED = {
 # December). It is still evaluated and shown; the email labels it.
 OUT_OF_SEASON = {"karamoja": (11, 12)}
 SEASON_START = (10, 1)  # the monitoring window opens on 1 October (run.SEASON_MONTHS)
+# a season whose email counts from a later day (Pauline, 1 Dec 2026: the 2026 season from
+# 16 November); readings before it are kept but not in the email
+SEASON_START_BY_YEAR = {2026: (11, 16)}
+
+
+def season_start(day) -> pd.Timestamp:
+    """The day the email's season counts from, for the season of `day` (never after `day`: a
+    re-run of an earlier day starts there)."""
+    day = pd.Timestamp(day)
+    return min(pd.Timestamp(day.year, *SEASON_START_BY_YEAR.get(day.year, SEASON_START)), day)
 
 
 _MONTH = dict(
@@ -155,13 +165,16 @@ MISSING_BAND = "#fff1c2"  # a lighter shade of the yellow _GAP cells
 
 
 def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None) -> Path:
-    """The season from 1 October to the last day: the record plus history, readings calculated
-    later (monitoring/backfill.py; with_later), drawn alike. A day with no reading is banded."""
+    """The season from its first day with readings on or after season_start to the last day:
+    the record plus history, readings calculated later (monitoring/backfill.py; with_later),
+    drawn alike. A day in between with no reading is banded."""
     both = with_later(season, history)
+    start = season_start(both.issue_date.max())
+    both = both[both.issue_date >= start]
     s = both.assign(c=closeness(both))
     daily = s.groupby(["issue_date", "zone"]).c.max().unstack("zone")
     # every calendar day, so a day with no reading breaks the line instead of being bridged
-    first = min(daily.index.min(), pd.Timestamp(daily.index.max().year, *SEASON_START))
+    first = daily.index.min()  # the first day with readings on or after the season's start
     daily = daily.reindex(pd.date_range(first, daily.index.max(), freq="D"))
     fig, ax = plt.subplots(figsize=(8, 3.6), dpi=150)
     # data missing: a day with any zone not fully evaluated, or a day in the range with no run
@@ -465,9 +478,13 @@ def with_later(season: pd.DataFrame, history: pd.DataFrame | None) -> pd.DataFra
 
 
 def season_html(season: pd.DataFrame) -> str:
-    """The season since 1 October (the record plus the readings calculated later, with_later)."""
+    """The season from its first day with readings on or after season_start: the record plus the
+    readings calculated later (with_later)."""
     last = pd.Timestamp(season.issue_date.max())
-    start = pd.Timestamp(last.year, *SEASON_START)
+    season = season[season.issue_date >= season_start(last)]
+    # from the first day with readings (the heading's start): a day after it in the last two
+    # weeks with no reading of a zone is missing
+    start = pd.Timestamp(season.issue_date.min())
     window = pd.date_range(max(start, last - pd.Timedelta(days=RECENT_DAYS - 1)), last, freq="D")
     gaps = season[season.met.isna() & recent(season.issue_date, last)]
     rows = ""
@@ -569,9 +586,10 @@ def render(
     caption = "Paler lines: zones shown for information." if PARTNER_LED else ""
     caption += " For a trigger with a rain and a soil-moisture condition, the chart shows the rain."
     table = with_later(season, history if later is None else later)
-    # from 1 October, or from the first day with readings if the season holds no earlier ones
-    # (the backfill store could not be read): the heading never claims days the table lacks
-    start = max(pd.Timestamp(issue.year, *SEASON_START), pd.Timestamp(table.issue_date.min()))
+    # from the season's start, or from the first day with readings if the season holds no
+    # earlier ones (the backfill store could not be read): never days the table lacks
+    first = table.issue_date[table.issue_date >= season_start(issue)].min()
+    start = max(season_start(issue), pd.Timestamp(first))
     body = f"""
 <p style='font-size:16px'><b>{head}</b> for the forecasts issued on {issue.day} {issue:%B %Y}.</p>
 {partner_note()}

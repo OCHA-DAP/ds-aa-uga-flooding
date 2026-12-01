@@ -33,9 +33,9 @@ ISSUE = pd.Timestamp("2026-11-19")
 
 @pytest.fixture(autouse=True)
 def season_starts_on_the_issue_day(monkeypatch):
-    """The test seasons hold a day or two; the email's season runs from notify.SEASON_START, and
-    a recent day with no reading at all would show as missing. Tests of that set it back."""
-    monkeypatch.setattr(notify, "SEASON_START", (ISSUE.month, ISSUE.day))
+    """The test seasons hold a few days of November 2026: no year-specific start (the 2026
+    season counts from 16 November). Tests of that rule set their own."""
+    monkeypatch.setattr(notify, "SEASON_START_BY_YEAR", {})
 
 
 def state(x):
@@ -1136,19 +1136,17 @@ def test_daily_rerun_of_a_past_day_ignores_the_days_after_it(monkeypatch, daily_
     assert days == [ISSUE - pd.Timedelta(days=1), ISSUE]
 
 
-def test_chart_starts_on_1_october_with_a_band_for_days_before_the_first_reading(
-    tmp_path, monkeypatch
-):
+def test_chart_starts_on_the_first_reading_and_bands_a_day_without_one(tmp_path, monkeypatch):
     monkeypatch.setattr(notify, "SEASON_START", (10, 1))
     met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
-    days = [day_table(met).assign(issue_date=pd.Timestamp(f"2026-10-{d:02d}")) for d in (4, 5)]
+    days = [day_table(met).assign(issue_date=pd.Timestamp(f"2026-10-{d:02d}")) for d in (4, 6)]
     figs = []
     monkeypatch.setattr(notify.plt, "close", figs.append)
     notify.chart(pd.concat(days, ignore_index=True), tmp_path / "c.png")
     ax = figs[0].axes[0]
-    assert len(ax.patches) == 3  # 1, 2 and 3 Oct
+    assert len(ax.patches) == 1  # 5 Oct, between two readings
     lo = notify.mdates.num2date(ax.get_xlim()[0]).replace(tzinfo=None)
-    assert pd.Timestamp(lo) == pd.Timestamp("2026-09-30")
+    assert pd.Timestamp(lo) == pd.Timestamp("2026-10-03")  # one day of margin before 4 Oct
 
 
 def test_daily_sends_without_the_backfill_when_it_cannot_be_read(monkeypatch, daily_run):
@@ -1224,24 +1222,27 @@ def test_backfilled_days_in_words():
 
 def test_a_season_cell_is_yellow_only_for_gaps_in_the_last_two_weeks():
     met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
-    today = day_table(met)  # 19 Nov
-    gap = day_table(met | {"adjumani": [None]})
-    old, edge = gap.copy(), gap.copy()
-    old["issue_date"] = ISSUE - pd.Timedelta(days=notify.RECENT_DAYS)  # 5 Nov: 15 days ago
-    edge["issue_date"] = ISSUE - pd.Timedelta(days=notify.RECENT_DAYS - 1)  # 6 Nov: in
+    # every day from 5 to 19 Nov read; Adjumani not evaluated on one of them
+    days = [day_table(met).assign(issue_date=ISSUE - pd.Timedelta(days=k)) for k in range(15)]
+
+    def with_gap(k):
+        d = [x.astype({"met": object}) for x in days]
+        d[k].loc[d[k].zone.eq("adjumani"), "met"] = None
+        return pd.concat(d, ignore_index=True)
 
     def adjumani(season):
         t = notify.season_table(season).set_index("zone").loc["adjumani"]
         html = notify.season_html(season)
         row = html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0]
-        return t.days_with_gaps, t.recent_gaps, notify._GAP in row, "readings missing for" in row
+        return t.days_with_gaps, t.recent_gaps, notify._GAP in row, "readings missing" in row
 
-    assert adjumani(pd.concat([old, today])) == (1, 0, False, False)  # counted, not yellow
-    html = notify.season_html(pd.concat([old, today]))
-    assert html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0].endswith(">0</td>")
-    assert adjumani(pd.concat([edge, today])) == (1, 1, True, True)
-    html = notify.season_html(pd.concat([old, edge, today]))  # one old gap, one recent
-    assert "readings missing for 6 November</span>" in html  # the old gap not named
+    old = with_gap(notify.RECENT_DAYS)  # 5 Nov: 15 days ago
+    assert adjumani(old) == (1, 0, False, False)  # counted, not yellow
+    row = notify.season_html(old)
+    assert row[row.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0].endswith(">0</td>")
+    edge = with_gap(notify.RECENT_DAYS - 1)  # 6 Nov: in
+    assert adjumani(edge) == (1, 1, True, True)
+    assert "readings missing for 6 November</span>" in notify.season_html(edge)
 
 
 def test_season_table_counts_readings_calculated_later_for_a_day_the_job_ran():
@@ -1343,20 +1344,47 @@ def test_a_recent_day_with_no_reading_at_all_shows_as_missing(monkeypatch):
     season = season[season.issue_date != ISSUE - pd.Timedelta(days=3)]  # 16 Nov: no rows
     html = notify.season_html(season)
     assert html.count("readings missing for 16 November<") == 4  # every zone
-    # the first day of the two weeks counts too
-    season = pd.concat(days[:13], ignore_index=True)  # 6 Nov missing
-    assert "readings missing for 6 November<" in notify.season_html(season)
+    # days before the first reading are not the season's: not named
+    season = pd.concat(days[:13], ignore_index=True)  # from 7 Nov
+    assert "readings missing" not in notify.season_html(season)
 
 
-def test_season_heading_never_claims_days_the_table_lacks(monkeypatch):
+def test_season_heading_starts_at_the_first_reading_on_or_after_the_season_start(monkeypatch):
     monkeypatch.setattr(notify, "SEASON_START", (10, 1))
     met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
-    day = day_table(met)  # 19 Nov, and the backfill store could not be read
+    day = day_table(met)  # 19 Nov; e.g. the backfill store could not be read
     _, body = notify.render(day, day, "chart.png")
     assert "Season so far: 19 November to 19 November</h3>" in body
-    early = day.assign(issue_date=pd.Timestamp("2026-09-28"))  # a reading before 1 October
-    _, body = notify.render(day, pd.concat([early, day]), "chart.png")
-    assert "Season so far: 1 October to 19 November</h3>" in body
+    early = day.assign(issue_date=pd.Timestamp("2026-09-28"))  # before the season: left out
+    oct3 = day.assign(issue_date=pd.Timestamp("2026-10-03"))
+    _, body = notify.render(day, pd.concat([early, oct3, day]), "chart.png")
+    assert "Season so far: 3 October to 19 November</h3>" in body
+
+
+def test_the_2026_season_counts_from_16_november(monkeypatch, tmp_path):
+    monkeypatch.setattr(notify, "SEASON_START_BY_YEAR", {2026: (11, 16)})
+    assert notify.season_start(pd.Timestamp("2026-12-01")) == pd.Timestamp("2026-11-16")
+    assert notify.season_start(pd.Timestamp("2027-12-01")) == pd.Timestamp(
+        2027, *notify.SEASON_START
+    )
+    # a re-run of a day before the start: the season starts on that day, the email still renders
+    assert notify.season_start(pd.Timestamp("2026-11-10")) == pd.Timestamp("2026-11-10")
+    met10 = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    d10 = day_table(met10).assign(issue_date=pd.Timestamp("2026-11-10"))
+    assert "Season so far: 10 November to 10 November</h3>" in notify.render(d10, d10, "c.png")[1]
+    met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    day = day_table(met)  # 19 Nov
+    early = day_table(met | {"elgon": [True]}).assign(issue_date=pd.Timestamp("2026-10-26"))
+    later_days = [day.assign(issue_date=pd.Timestamp(f"2026-11-{d}")) for d in (16, 17, 18)]
+    history = pd.concat([early, *later_days], ignore_index=True)
+    _, body = notify.render(day, day, "chart.png", history=history)
+    assert "Season so far: 16 November to 19 November</h3>" in body
+    assert "first provisionally met" not in body  # 26 Oct is before the season's start
+    figs = []
+    monkeypatch.setattr(notify.plt, "close", figs.append)
+    notify.chart(day, tmp_path / "c.png", history)
+    lo = notify.mdates.num2date(figs[0].axes[0].get_xlim()[0]).replace(tzinfo=None)
+    assert pd.Timestamp(lo) == pd.Timestamp("2026-11-15")  # one day of margin before 16 Nov
 
 
 def test_email_has_no_first_person_and_a_sized_chart():
