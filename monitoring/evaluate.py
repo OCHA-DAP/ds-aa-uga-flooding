@@ -65,6 +65,32 @@ def members_present(q: xr.DataArray) -> int:
 
 # --- Teso --------------------------------------------------------------------------------------
 
+LEVEL_NAME = {2: "district", 3: "county", 4: "sub-county"}  # Uganda admin levels 2-4
+
+
+def step_day(issue: pd.Timestamp, step: int) -> str:
+    """The day a GloFAS step covers: step n is the 24-hour mean ending n days after the issue's
+    00 UTC, so step 1 is the issue day itself ('1 Dec')."""
+    d = pd.Timestamp(issue) + pd.Timedelta(days=step - 1)
+    return f"{d.day} {d:%b}"
+
+
+def step_days(issue: pd.Timestamp, last: int) -> str:
+    """Steps 1 to `last` as days: '1 to 5 Dec', or '29 Nov to 3 Dec' across a month."""
+    a = pd.Timestamp(issue)
+    b = a + pd.Timedelta(days=last - 1)
+    return (
+        f"{a.day} to {b.day} {b:%b}" if a.month == b.month else f"{a.day} {a:%b} to {b.day} {b:%b}"
+    )
+
+
+def area_name(name: str, level: int) -> str:
+    """An admin area with its type ('Labori sub-county'), unless the name already says it
+    ('Amuria Town Council', 'Soroti Municipality')."""
+    if any(w in name for w in ("Town Council", "Municipality", "Division", "City")):
+        return name
+    return f"{name} {LEVEL_NAME.get(int(level), 'area')}"
+
 
 def teso(q: xr.DataArray, units: pd.DataFrame, issue: pd.Timestamp) -> pd.DataFrame:
     """q: one issue, (member, lead_day, lat, lon) on the static grid. Per district: the highest
@@ -95,6 +121,10 @@ def teso(q: xr.DataArray, units: pd.DataFrame, issue: pd.Timestamp) -> pd.DataFr
             )
         )
     au = pd.DataFrame(rows_u)
+
+    def where(r, step: int) -> str:
+        return f"{area_name(r['name'], r.level)}, {step_day(issue, step)}"
+
     rows = []
     for d, g in au.groupby("district"):
         top = g.sort_values(["share", "median_ratio"], ascending=False).iloc[0]
@@ -110,9 +140,16 @@ def teso(q: xr.DataArray, units: pd.DataFrame, issue: pd.Timestamp) -> pd.DataFr
                 unit="share of members",
                 met=bool((g.share >= IFRC_SHARE).any()),
                 detail=(
-                    f"highest share: {top['name']} (admin {top.level}), step {top.step} d; "
-                    f"highest member median {close.median_ratio:.2f} x the 5-year level: "
-                    f"{close['name']} (admin {close.level}), step {close.median_step} d"
+                    f"{where(close, close.median_step)}: median forecast"
+                    f" {close.median_ratio:.0%} of the 1-in-5-year flow"
+                    # one place and day; or no member over anywhere, where the "highest
+                    # share" (0 %) would name a place and day that mean nothing
+                    if top.share == 0
+                    or (top["name"], top.level, top.step)
+                    == (close["name"], close.level, close.median_step)
+                    else f"highest share: {where(top, top.step)}; highest median forecast"
+                    f" {close.median_ratio:.0%} of the 1-in-5-year flow: "
+                    f"{where(close, close.median_step)}"
                 ),
                 source="GloFAS operational forecast",
                 source_date=issue.date().isoformat(),
@@ -154,7 +191,13 @@ def elgon_t2(q: xr.DataArray, cells: pd.DataFrame, cfg: dict, issue: pd.Timestam
                 unit="households",
                 met=bool(hh_step[k] >= n_hh),
                 detail=(
-                    f"{int(hit[k, m].sum())} of {int(m.sum())} cells at step {k + 1} d"
+                    f"{int(hit[k, m].sum())} of {int(m.sum())} river cells forecast above their"
+                    # no cell over on any day: the window, not an arbitrary day of it
+                    + (
+                        f" flood level on {step_day(issue, k + 1)}"
+                        if hit[:, m].any()
+                        else f" flood level, {step_days(issue, T2_STEPS)}"
+                    )
                     if m.any()
                     else "no households in the mapped extent"
                 ),
@@ -307,9 +350,8 @@ def adjumani_lake(passes: pd.DataFrame, thr: pd.DataFrame, issue: pd.Timestamp) 
                 unit="m",
                 met=bool(val >= level),
                 detail=(
-                    f"last satellite pass {last.date().isoformat()}, "
-                    f"{(issue - last).days} days before the issue day; the newest pass is "
-                    "smoothed with the one before only, until the next pass arrives"
+                    f"satellite pass of {last.day} {last:%b}, {(issue - last).days} days old;"
+                    " may change with the next pass"
                 ),
                 source="NASA Global Water Monitor (altimetry)",
                 source_date=last.date().isoformat(),

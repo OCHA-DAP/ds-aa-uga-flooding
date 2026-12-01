@@ -29,7 +29,7 @@ on the dev blob.
 uv run python monitoring/static.py                          # once, or after a threshold change
 uv run python monitoring/run.py 2026-10-01 2026-11-18       # replay a range (archived feeds)
 uv run python monitoring/daily.py                           # today; DRY_RUN=true by default
-uv run python monitoring/backfill.py 2026-11-17             # a day not run, or its gaps (chart only)
+uv run python monitoring/backfill.py 2026-11-17             # a day not run, or its gaps
 ```
 
 `backfill.py` works out one issue day the daily job did not run, or, on a day it ran, only the
@@ -41,8 +41,10 @@ the next day's chart draws, with a trigger not evaluated, one more try, newest f
 day's chart has it (most often GloFAS, when EWDS delivered the issue late or with members
 missing). Each GloFAS request waits 20 minutes at most; once one uses the whole wait, the run asks
 EWDS for no more. No day is started later than 7 hours after the job's start. The email draws backfilled readings of the last two weeks
-(`notify.RECENT_DAYS`) on its chart like the others, names them in the chart caption, and leaves
-them out of the season table and the run count; older ones are kept but not drawn. A day not run
+(`notify.RECENT_DAYS`) on its chart like the others and names them in the chart caption; older ones
+are kept but not drawn. Its season table counts the readings calculated later for the days the job
+ran (`notify.with_later`), so a filled trigger no longer shows as missing there; the days the job
+did not run stay out of the season table. The record files (`daily/`, `season/`) are never changed. A day not run
 is stored only with every trigger evaluated, and a filled trigger only with every place
 evaluated; if a product is missing from the archive for good, that gap stays in the chart.
 

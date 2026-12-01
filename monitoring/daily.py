@@ -117,10 +117,14 @@ def main() -> None:
         season = pd.concat([old[old.issue_date != pd.Timestamp(issue)], day])
     print(R.zone_summary(day).to_string(index=False))
     try:
-        history = R.backfilled(season, days=notify.RECENT_DAYS)
-    except Exception as err:  # noqa: BLE001 - the chart's earlier days must not stop the email
-        print(f"WARNING: backfilled days not read ({type(err).__name__}); chart without them")
-        history = None
+        # every reading calculated later this season (the season table counts those of the days
+        # the job ran); the chart draws the last two weeks of them
+        later = R.backfilled(season)
+        since = pd.Timestamp(season.issue_date.max()) - pd.Timedelta(days=notify.RECENT_DAYS)
+        history = None if later is None else later[later.issue_date > since]
+    except Exception as err:  # noqa: BLE001 - the earlier days must not stop the email
+        print(f"WARNING: backfilled days not read ({type(err).__name__}); email without them")
+        later = history = None
 
     # A live send is recorded as soon as Listmonk accepts it, before the delivery check, so a
     # failure after that cannot make a re-run send it twice.
@@ -136,6 +140,7 @@ def main() -> None:
         on_live_send=first_mark,
         version_note=R.glofas_version_status() + ".",
         history=history,
+        later=later,
     )
     if result.get("sent") and not result.get("delivered"):
         # Listmonk's sent count is not reliable either way (19 Nov 2026: 0/1 reported, email

@@ -9,8 +9,9 @@ The day is evaluated with the current code on the archived products, as monitori
 stored under private/monitoring/backfill/, apart from the operational record. On a day the job ran,
 only the triggers the record has not evaluated are stored; every reading the job made that day
 stays as it is. The email draws the backfilled readings of the last two weeks (notify.RECENT_DAYS)
-on the chart, names them in the caption, and leaves them out of the season table and the day
-counts; older ones are kept but not drawn.
+on the chart and names them in the caption; older ones are kept but not drawn. Its season table
+counts the filled places of the days the job ran (notify.with_later), never the days it did not
+run.
 
 The daily job fills its own gaps (fill_recent_gaps): after the day's email, it tries once per
 earlier issue day of the last two weeks that still has a trigger not evaluated, so the next day's

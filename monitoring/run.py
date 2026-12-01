@@ -435,8 +435,8 @@ def backfilled(season: pd.DataFrame, days: int | None = None) -> pd.DataFrame | 
     """Readings calculated later (monitoring/backfill.py) that the operational record does not
     hold: whole days the job did not run, and the triggers a run could not evaluate on the day
     (only where the record has that trigger not evaluated). Up to the record's last day and,
-    with `days`, within that many days of it (today included): the email draws them on its
-    chart only."""
+    with `days`, within that many days of it (today included). The email draws the last two
+    weeks on its chart; its season table counts the filled places of the days the job ran."""
     last = pd.Timestamp(season.issue_date.max())
     blob = f"{BACKFILL}/season/{last.year}.parquet"
     if not blob_exists(blob):
