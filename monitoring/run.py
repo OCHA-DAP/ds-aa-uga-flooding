@@ -39,7 +39,8 @@ from src.zones import load_adm2
 GLOFAS_CACHE = ROOT / "data" / "glofas" / "raw" / "forecast_monitoring"
 OUT = f"{PROJECT_PREFIX}/private/monitoring"  # operational record, written by daily.py
 REPLAY = f"{OUT}/replay"
-BACKFILL = f"{OUT}/backfill"  # days the job did not run, calculated later (backfill.py)
+BACKFILL = f"{OUT}/backfill"  # calculated later (backfill.py): days the job did not run, and
+# the triggers a run could not evaluate on the day
 SEASON_MONTHS = (10, 11, 12)
 ZONE_ORDER = ("teso_kyoga", "elgon", "karamoja", "adjumani")
 
@@ -162,20 +163,22 @@ def glofas_version_status() -> str:
 _NUDGE: dict[date, int] = {}  # per issue, kept across daily.py waits: never re-ask an area
 
 
-def glofas_issue(issue: date, attempts: int = 1):
+def glofas_issue(issue: date, attempts: int = 1, deadline: datetime | None = None):
     """The forecast for one issue: from a cached file if there is one, else from EWDS. A partial
     issue (fewer than 51 members) is deleted and requested again with a newly nudged area; the
     nudge keeps counting across calls, since EWDS serves a cached partial product back to any
     area it has already seen. One request per call by default: daily.py calls again every
-    RETRY_MINUTES, and the account's EWDS queue is shared with other live monitors."""
+    RETRY_MINUTES, and the account's EWDS queue is shared with other live monitors. `deadline`
+    replaces glofas_deadline(issue) (backfill.py gives each filled day its own)."""
     da = _cached(issue)
     offline = os.getenv("GLOFAS_OFFLINE", "").lower() == "true"  # replay from the cache only
     if da is not None and (offline or int(da.lead_day.max()) >= ev.TESO_STEPS):
         return on_grid(da)
     if offline:
         return None
-    if datetime.now(UTC) >= glofas_deadline(issue):
-        raise TimeoutError(f"past the GloFAS deadline ({glofas_deadline(issue):%d %b %H:%M} UTC)")
+    deadline = deadline or glofas_deadline(issue)
+    if datetime.now(UTC) >= deadline:
+        raise TimeoutError(f"past the GloFAS deadline ({deadline:%d %b %H:%M} UTC)")
     if retired := glofas_v4_retired():  # replays too: never fetch a non-v4 issue
         raise RuntimeError(f"operational GloFAS is no longer v4 ({', '.join(retired)} is legacy)")
     path = GLOFAS_CACHE / f"glofas_fc_{issue:%Y-%m-%d}_{issue:%d}.zip"
@@ -184,7 +187,7 @@ def glofas_issue(issue: date, attempts: int = 1):
         k = _NUDGE.get(issue, 0)
         _NUDGE[issue] = k + 1
         try:
-            feeds.download_glofas(issue, path, nudge=k, deadline=glofas_deadline(issue))
+            feeds.download_glofas(issue, path, nudge=k, deadline=deadline)
         except TimeoutError:
             raise  # reported as "GloFAS failed (TimeoutError)": no point asking again today
         except Exception as err:  # noqa: BLE001 - not published yet, or EWDS down: reported
@@ -257,17 +260,49 @@ def _try(what: str, fn):
         return None, f"{what} failed ({why[:120]})"
 
 
+PARTS = ("glofas", "t3", "chirps", "lake")  # what evaluate_issue reads, source by source
+
+
+def part_of(zone: str, trigger: str, inp: Inputs) -> str:
+    """The part of evaluate_issue (PARTS) that makes a trigger's rows."""
+    if zone == "teso_kyoga":
+        return "glofas"
+    if zone == "elgon":
+        return "glofas" if trigger == inp.cfg["t2"].get("short", "partner T2") else "t3"
+    if zone == "adjumani" and trigger == "Lake Kyoga 180-day rise":
+        return "lake"
+    return "chirps"
+
+
 def evaluate_issue(
     issue: date,
     inp: Inputs,
     live: bool,
     rain72: pd.DataFrame | None = None,
+    gl_deadline: datetime | None = None,
+    need: set[str] | None = None,
 ) -> pd.DataFrame:
+    """All four zones for one issue day; with `need` (a subset of PARTS), only those parts, so a
+    backfill of one missing trigger fetches only its own source."""
+    need = set(PARTS) if need is None else set(need)
     ts = pd.Timestamp(issue)
     parts = []
-    t2_label = inp.cfg["t2"].get("short", "partner T2")
-    t3_label = inp.cfg.get("t3", {}).get("short", "partner T3")
+    if "glofas" in need:
+        parts += _glofas_part(issue, inp, live, ts, gl_deadline)
+    if "t3" in need:
+        parts += _t3_part(issue, inp, live, ts, rain72)
+    if "chirps" in need:
+        parts += _chirps_part(issue, inp, ts)
+    if "lake" in need:
+        parts += _lake_part(issue, inp, ts)
+    out = pd.concat([p for p in parts if len(p)], ignore_index=True)
+    out.insert(0, "issue_date", ts)
+    return out
 
+
+def _glofas_part(issue, inp, live, ts, gl_deadline) -> list[pd.DataFrame]:
+    parts = []
+    t2_label = inp.cfg["t2"].get("short", "partner T2")
     retired = glofas_v4_retired() if live else []
     gl_source = "GloFAS"
     if retired:  # nothing is requested: the thresholds do not apply to the new version
@@ -277,7 +312,12 @@ def evaluate_issue(
             "legacy version); the GloFAS thresholds are v4 and must be refitted"
         )
     else:
-        q, err = _try("GloFAS", lambda: glofas_issue(issue))
+        q, err = _try(
+            "GloFAS",
+            lambda: (
+                glofas_issue(issue, deadline=gl_deadline) if gl_deadline else glofas_issue(issue)
+            ),
+        )
         gl_why = err or "GloFAS issue not available"
     if q is not None and (n := ev.members_present(q)) < ev.N_MEMBERS:
         q, gl_why = None, f"GloFAS issue incomplete ({n} of {ev.N_MEMBERS} members)"
@@ -293,8 +333,12 @@ def evaluate_issue(
     else:
         why = gl_why if q is None else short
         parts.append(missing("elgon", t2_label, gl_source, issue, why))
+    return parts
 
-    # T3 rain: the GEFS control run, the series the backtest was calibrated on
+
+def _t3_part(issue, inp, live, ts, rain72) -> list[pd.DataFrame]:
+    """T3 rain: the GEFS control run, the series the backtest was calibrated on."""
+    t3_label = inp.cfg.get("t3", {}).get("short", "partner T3")
     err = None
     if rain72 is None:
         rain72, err = _try("GEFS control", lambda: feeds.gefs_c00_72h(issue, inp.elgon_adm))
@@ -307,14 +351,16 @@ def evaluate_issue(
         ),
     )
     soil = soil[soil.pcode.isin(inp.elgon_adm.ADM2_PCODE)] if soil is not None else None
-    if rain72 is None or rain72.empty:
-        why = err or "the 00 UTC GEFS control run is not published yet"
-        parts.append(missing("elgon", t3_label, "GEFS control", issue, why))
-    else:
+    why = err or "the 00 UTC GEFS control run is not published yet"
+    if rain72 is not None and not rain72.empty:
         if soil is None:
             print(f"CPC soil moisture: {soil_err or 'no file in the last 7 days'}")
-        parts.append(ev.elgon_t3(rain72, soil, inp.soil_hist, inp.cfg, ts))
+        return [ev.elgon_t3(rain72, soil, inp.soil_hist, inp.cfg, ts)]
+    return [missing("elgon", t3_label, "GEFS control", issue, why)]
 
+
+def _chirps_part(issue, inp, ts) -> list[pd.DataFrame]:
+    parts = []
     cg, err = _try("CHIRPS3-GEFS", lambda: feeds.chirps3_gefs(issue, inp.polys))
     for z in ("karamoja", "adjumani"):
         if cg is not None:
@@ -322,15 +368,14 @@ def evaluate_issue(
         else:
             why = err or "issue not published"
             parts.append(missing(z, "CHIRPS3-GEFS 5-day rain", "CHIRPS3-GEFS", issue, why))
+    return parts
+
+
+def _lake_part(issue, inp, ts) -> list[pd.DataFrame]:
     lake, err = _try("Lake Kyoga (NASA GWM)", lambda: ev.adjumani_lake(inp.passes, inp.thr, ts))
     if lake is not None:
-        parts.append(lake)
-    else:
-        parts.append(missing("adjumani", "Lake Kyoga 180-day rise", "NASA GWM", issue, err))
-
-    out = pd.concat([p for p in parts if len(p)], ignore_index=True)
-    out.insert(0, "issue_date", ts)
-    return out
+        return [lake]
+    return [missing("adjumani", "Lake Kyoga 180-day rise", "NASA GWM", issue, err)]
 
 
 def zone_summary(day: pd.DataFrame) -> pd.DataFrame:
@@ -387,15 +432,20 @@ def main(start: str, end: str | None = None) -> None:
 
 
 def backfilled(season: pd.DataFrame, days: int | None = None) -> pd.DataFrame | None:
-    """Days calculated later (monitoring/backfill.py) that the operational record does not
-    hold, up to its last day and, with `days`, within that many days of it (today included):
-    the email draws them on its chart only."""
+    """Readings calculated later (monitoring/backfill.py) that the operational record does not
+    hold: whole days the job did not run, and the triggers a run could not evaluate on the day
+    (only where the record has that trigger not evaluated). Up to the record's last day and,
+    with `days`, within that many days of it (today included): the email draws them on its
+    chart only."""
     last = pd.Timestamp(season.issue_date.max())
     blob = f"{BACKFILL}/season/{last.year}.parquet"
     if not blob_exists(blob):
         return None
     b = stratus.load_parquet_from_blob(blob, stage="dev")
-    keep = ~b.issue_date.isin(season.issue_date.unique()) & (b.issue_date <= last)
+    key = ["issue_date", "zone", "trigger"]
+    gaps = pd.MultiIndex.from_frame(season.loc[season.met.isna(), key].drop_duplicates())
+    keep = ~b.issue_date.isin(season.issue_date.unique()) | b.set_index(key).index.isin(gaps)
+    keep &= b.issue_date <= last
     if days is not None:
         keep &= b.issue_date > last - pd.Timedelta(days=days)
     return b[keep]

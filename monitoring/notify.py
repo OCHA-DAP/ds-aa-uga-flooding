@@ -126,10 +126,17 @@ MISSING_BAND = "#fff1c2"  # a lighter shade of the yellow _GAP cells
 
 
 def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None) -> Path:
-    """history: days the job did not run, calculated later (monitoring/backfill.py); drawn like
-    the record's days, and named in the caption (render)."""
+    """history: readings calculated later (monitoring/backfill.py), whole days the job did not
+    run and triggers a run could not evaluate; drawn like the record's readings, in place of the
+    record's not-evaluated rows they fill, and named in the caption (render)."""
     later = history is not None and len(history) > 0
-    both = pd.concat([history, season]) if later else season
+    if later:
+        key = ["issue_date", "zone", "trigger"]
+        done = pd.MultiIndex.from_frame(history[key].drop_duplicates())
+        filled = season.met.isna() & season.set_index(key).index.isin(done)
+        both = pd.concat([history, season[~filled]])
+    else:
+        both = season
     s = both.assign(c=closeness(both))
     daily = s.groupby(["issue_date", "zone"]).c.max().unstack("zone")
     # every calendar day, so a day with no reading breaks the line instead of being bridged
@@ -458,8 +465,9 @@ def render(
     version_note: str = "",
     history: pd.DataFrame | None = None,
 ) -> tuple[str, str]:
-    """history (chart only): days the job did not run, calculated later; they stay out of the
-    season table and the run count, and the caption names them."""
+    """history (chart only): readings calculated later, whole days the job did not run and
+    triggers a run could not evaluate; they stay out of the season table and the run count, and
+    the caption names them."""
     issue = pd.Timestamp(day.issue_date.iloc[0])
     zmet = [z for z in zones() if day[day.zone == z].met.eq(True).any()]
     zgap = [z for z in zones() if z not in zmet and day[day.zone == z].met.isna().any()]
@@ -482,11 +490,27 @@ def render(
     h = "style='font-size:15px;margin:20px 0 6px'"
     paler = " The paler lines are the zones shown for information." if PARTNER_LED else ""
     if history is not None and len(history):
-        paler += (
-            f" The readings for {_days_text(history.issue_date)} were calculated later from"
-            " archived data (the daily job did not run on those days) and are not counted in"
-            " the season table."
-        )
+        ran = history.issue_date.isin(season.issue_date.unique())
+        if (~ran).any():
+            paler += (
+                f" The readings for {_days_text(history.issue_date[~ran])} were calculated later"
+                " from archived data (the daily job did not run on those days) and are not"
+                " counted in the season table."
+            )
+        if ran.any():
+            by_day = history[ran].groupby("issue_date").zone.agg(frozenset)
+            groups = []
+            for zs, days in by_day.groupby(by_day, sort=False):
+                names = _and([ZONE_LABEL[z] for z in zones() if z in zs])
+                groups.append(
+                    (days.index.min(), f"{names} on {_days_text(days.index.to_series())}")
+                )
+            paler += (
+                " Readings the daily job could not make on the day were calculated later, once the"
+                " data were available, and are not counted in the season table: "
+                + "; ".join(g for _, g in sorted(groups))
+                + "."
+            )
     body = f"""
 <p style='font-size:16px'><b>{head}</b> for the forecasts issued on {issue.day} {issue:%B %Y}.</p>
 {partner_note()}

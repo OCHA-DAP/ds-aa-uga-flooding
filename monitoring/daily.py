@@ -9,6 +9,11 @@ Environment:
   WAIT_UNTIL_UTC    HH:MM, default 15:45
   DRY_RUN, TEST_EMAIL, LISTMONK_LIST_ID, LISTMONK_TEST_LIST_ID   see monitoring/notify.py
 
+After the email (the scheduled run only: not a dry run or a re-run of a past day), earlier
+issue days of the last two weeks with a trigger not
+evaluated get one more try each (monitoring/backfill.py), stored apart from the record for the
+next day's chart.
+
 A live send (TEST_EMAIL=false, DRY_RUN=false) is recorded in private/monitoring/sent/{issue}.json on the
 dev blob (under private/) and not repeated for that issue.
 
@@ -30,7 +35,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from monitoring import notify
+from monitoring import backfill, notify
 from monitoring import run as R
 
 RETRY_MINUTES = 15
@@ -138,6 +143,13 @@ def main() -> None:
         print(f"WARNING: Listmonk did not confirm delivery of campaign {result.get('campaign')}")
     if result.get("sent") and not result.get("test"):
         mark_sent(result, sent_blob)  # the full record, with the delivery check
+    # Earlier days' gaps, once the email is out, for the next day's chart. Not in a re-run of a
+    # past day: with queueing on, a long fill would hold up the next scheduled run.
+    if not dry and not rerun:
+        try:
+            backfill.fill_recent_gaps(season, inp)
+        except Exception as err:  # noqa: BLE001 - the email is out; a gap stays a gap
+            print(f"WARNING: earlier gaps not filled ({type(err).__name__}: {str(err)[:120]})")
     if retired := R.glofas_v4_retired():
         # the email has gone out with the GloFAS triggers not evaluated; fail so the job's
         # failure mail reaches whoever must refit the GloFAS thresholds
