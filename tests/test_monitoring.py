@@ -128,7 +128,19 @@ def test_t2_met_when_enough_households_are_in_cells_over_their_level():
     q = forecast({}).copy(data=data)
     t = ev.elgon_t2(q, CELLS, CFG, ISSUE).set_index("place")
     assert t.loc["D1", "met"] and t.loc["D1", "value"] == 1200
+    assert t.loc["D1", "detail"] == "2 of 2 river cells forecast above their flood level on 21 Nov"
     assert t.loc["D2", "detail"] == "no households in the mapped extent"
+
+
+def test_t2_detail_with_no_cell_over_names_the_window_not_a_day():
+    t = ev.elgon_t2(forecast({}), CELLS, CFG, ISSUE).set_index("place")
+    assert t.loc["D1", "detail"] == (
+        "0 of 2 river cells forecast above their flood level, 19 to 23 Nov"
+    )
+    assert ev.step_days(pd.Timestamp("2026-11-29"), 5) == "29 Nov to 3 Dec"
+    assert ev.area_name("Labori", 4) == "Labori sub-county"
+    assert ev.area_name("Amuria Town Council", 4) == "Amuria Town Council"
+    assert ev.area_name("Soroti Municipality", 3) == "Soroti Municipality"
 
 
 def test_t2_cells_must_exceed_at_the_same_step():
@@ -469,6 +481,24 @@ def test_members_missing_at_a_later_step_are_not_counted_present():
     assert ev.members_present(q) == 30
 
 
+def test_teso_detail_names_the_area_type_and_the_day_in_plain_words():
+    q = forecast({6: members_over(31, 10.0)})  # 144 h step = 24 Nov; median member at 2x
+    t = ev.teso(q, UNITS, ISSUE).set_index("place")
+    a, b = t.loc["A", "detail"], t.loc["B", "detail"]
+    assert a.endswith(", 24 Nov: median forecast 200% of the 1-in-5-year flow")
+    assert "admin" not in a and "step" not in a and "share" not in a  # same place and day
+    assert b == "District B district, 19 Nov: median forecast 10% of the 1-in-5-year flow"
+    # the highest share and the highest median at different places or days: both named
+    q = forecast({1: members_over(31, 10.0, above=1.1)})  # cell 4: 61 % over at step 1
+    q[:30, 5, 1, 2] = 30.0  # cell 5 (Sub A1 only), step 6: 59 % over, median member at 3x
+    a = ev.teso(q, UNITS, ISSUE).set_index("place").loc["A", "detail"]
+    assert a == (
+        "highest share: Sub A1 sub-county, 19 Nov; "
+        "highest median forecast 300% of the 1-in-5-year flow: Sub A1 sub-county, 24 Nov"
+    )
+    assert ev.step_day(ISSUE, 1) == "19 Nov"  # the 24 h step is the issue day itself
+
+
 def test_teso_tie_at_zero_names_the_district_nearest_its_level():
     q = forecast({})  # every member below the level everywhere
     q[:, :, 0, 0] = 9.0  # district B (cell 0) at 0.9 x the level; A stays at 0.1 x
@@ -791,7 +821,8 @@ def test_email_colours_met_red_not_met_green_gaps_yellow():
         return re.search(f">{label}(<br><span[^>]*>[^<]*</span>)?{cell}", season) is not None
 
     def today_cell(zone, style, state):
-        cell = f"{zone} trigger</td><td style='{notify._TD};border-bottom:none;{style}'>{state}<"
+        nw = "border-bottom:none" + ("" if "(" in state else ";white-space:nowrap")
+        cell = f"{zone} trigger</td><td style='{notify._TD};{nw};{style}'>{state}<"
         return cell in today
 
     assert season_cell("teso_kyoga", notify._NOT_MET, "not met<")
@@ -800,10 +831,10 @@ def test_email_colours_met_red_not_met_green_gaps_yellow():
     # evaluated on both days, but a place was missing each day: never green, and says why
     assert season_cell("adjumani", notify._GAP, "not met<")
     assert (
-        "not met<br><span style='font-size:11px;font-weight:normal'>data missing on 2 days in"
-        " the last two weeks<" in season
+        "not met<br><span style='font-size:11px;font-weight:normal'>readings missing for"
+        " 18 to 19 November<" in season
     )
-    assert season.count("data missing on") == 1  # not on the green "not met" or the "not evaluated"
+    assert season.count("readings missing for") == 1  # not on green or "not evaluated"
 
     assert today_cell("teso_kyoga", notify._NOT_MET, "not met")
     assert today_cell("elgon", notify._MET, "provisionally met")
@@ -830,7 +861,8 @@ def test_email_reading_takes_result_colour_threshold_italic():
 
     row = re.compile(
         r"<td style='[^']*'>(?P<trigger>[^<]*)</td>"
-        r"<td style='[^']*border-bottom:none;(?P<st>[^']*)'>(?P<state>[^<]*)</td>"
+        r"<td style='[^']*?;(?:border-bottom:none;white-space:nowrap|border-bottom:none);"
+        r"(?P<st>[^']*)'>(?P<state>[^<]*)</td>"
         r"<td style='[^']*'>[^<]*</td>"
         r"<td style='[^']*white-space:nowrap;(?P<rst>[^']*)'>(?P<reading>[^<]*)</td>"
         r"<td style='[^']*white-space:nowrap;(?P<tst>[^']*)'>(?P<threshold>[^<]*)</td>"
@@ -874,7 +906,7 @@ def test_partner_led_zones_are_grey_and_keep_their_result_colours(monkeypatch):
     )
     assert "for information only" in note
     assert "should be confirmed with that zone's organisation" in note
-    assert "The paler lines are the zones shown for information" in body
+    assert "Paler lines: zones shown for information." in body
 
     results, season = notify.results_html(day), notify.season_html(day)
 
@@ -906,7 +938,7 @@ def test_partner_led_zones_are_grey_and_keep_their_result_colours(monkeypatch):
                 assert notify._PARTNER in style or style.endswith(coloured), (z, style)
     elgon = rows_of(results, "elgon")
     # the result cell is not greyed, and says provisionally met
-    assert f"border-bottom:none;{notify._MET}'>provisionally met<" in elgon
+    assert f"white-space:nowrap;{notify._MET}'>provisionally met<" in elgon
     assert f"white-space:nowrap;{notify._MET}'>" in elgon  # nor the reading
     assert "confirm with FAO" in elgon and "confirm with URCS" in rows_of(season, "teso_kyoga")
 
@@ -995,9 +1027,12 @@ def test_backfilled_days_are_on_the_chart_only(monkeypatch):
     history = history_days("2026-11-17", "2026-11-18", met_on="2026-11-17")
     subject, body = notify.render(day, day, "chart.png", history=history)
     plain_subject, without = notify.render(day, day, "chart.png")
-    assert "1 daily run since\n19 November" in body and "1 daily run since\n19 November" in without
-    assert "readings for 17 to 18 November were calculated later" in body
-    assert "calculated later" not in without
+    assert "daily runs since" not in body and "daily run since" not in body  # no run count
+    assert (
+        "Calculated later: 17 to 18 November, from archived data (no daily run; not in the season"
+        " table)." in body
+    )
+    assert "alculated later" not in without
     assert subject == plain_subject  # a met backfilled day is not today's headline
     assert notify.season_html(day) in body and "first met" not in body
 
@@ -1044,12 +1079,12 @@ def test_send_puts_the_backfilled_days_on_the_chart(monkeypatch, fake_listmonk):
     real = notify.chart
     monkeypatch.setattr(notify, "chart", lambda s, p, h=None: seen.append(h) or real(s, p, h))
     out = notify.send(day, day, history=history)
-    assert seen[0] is history and "calculated later" in Path(out["html"]).read_text()
+    assert seen[0] is history and "Calculated later" in Path(out["html"]).read_text()
     monkeypatch.setenv("DRY_RUN", "false")
     monkeypatch.setenv("TEST_EMAIL", "true")
     monkeypatch.delenv("LISTMONK_LIST_ID", raising=False)
     notify.send(day, day, history=history)  # the path the job takes
-    assert seen[1] is history and "calculated later" in fake_listmonk.last_body
+    assert seen[1] is history and "Calculated later" in fake_listmonk.last_body
 
 
 @pytest.fixture
@@ -1073,21 +1108,24 @@ def daily_run(monkeypatch):
 
 
 def test_daily_passes_the_backfilled_days_to_the_email(monkeypatch, daily_run):
-    history = history_days("2026-11-17")
+    # the whole season's later readings for the season table, the last two weeks for the chart
+    old, recent_day = history_days("2026-11-01"), history_days("2026-11-17")
+    every = pd.concat([old, recent_day], ignore_index=True)
     asked = []
-    monkeypatch.setattr(R, "backfilled", lambda season, days: asked.append(days) or history)
+    monkeypatch.setattr(R, "backfilled", lambda season, days=None: asked.append(days) or every)
     daily.main()
-    assert daily_run["history"] is history and asked == [notify.RECENT_DAYS]
+    assert asked == [None] and daily_run["later"] is every
+    assert list(daily_run["history"].issue_date.unique()) == [pd.Timestamp("2026-11-17")]
     assert list(daily_run["season"].issue_date.unique()) == [ISSUE]  # the record only
 
 
 def test_daily_sends_without_the_backfill_when_it_cannot_be_read(monkeypatch, daily_run):
-    def broken(season, days):
+    def broken(season, days=None):
         raise OSError("blob down")
 
     monkeypatch.setattr(R, "backfilled", broken)
     daily.main()
-    assert "history" in daily_run and daily_run["history"] is None
+    assert daily_run["history"] is None and daily_run["later"] is None
 
 
 @pytest.fixture
@@ -1164,14 +1202,109 @@ def test_a_season_cell_is_yellow_only_for_gaps_in_the_last_two_weeks():
         t = notify.season_table(season).set_index("zone").loc["adjumani"]
         html = notify.season_html(season)
         row = html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0]
-        return t.days_with_gaps, t.recent_gaps, notify._GAP in row, "data missing" in row
+        return t.days_with_gaps, t.recent_gaps, notify._GAP in row, "readings missing for" in row
 
     assert adjumani(pd.concat([old, today])) == (1, 0, False, False)  # counted, not yellow
     html = notify.season_html(pd.concat([old, today]))
-    assert html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0].endswith(">1</td>")
+    assert html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0].endswith(">0</td>")
     assert adjumani(pd.concat([edge, today])) == (1, 1, True, True)
     html = notify.season_html(pd.concat([old, edge, today]))  # one old gap, one recent
-    assert "data missing on 1 day in the last two weeks" in html
+    assert "readings missing for 6 November</span>" in html  # the old gap not named
+
+
+def test_season_table_counts_readings_calculated_later_for_a_day_the_job_ran():
+    met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    today = day_table(met)  # 19 Nov
+    gap = day_table(met | {"adjumani": [None]})
+    gap["issue_date"] = ISSUE - pd.Timedelta(days=1)  # 18 Nov: no reading on the day
+    season = pd.concat([gap, today], ignore_index=True)
+    later = gap[gap.zone == "adjumani"].assign(met=True)  # calculated later: met
+
+    def row(html):
+        return html[html.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0]
+
+    assert notify._GAP in row(notify.season_html(season))  # the record alone: yellow
+    filled = notify.with_later(season, later)
+    html = row(notify.season_html(filled))
+    assert "first met 18 Nov" in html and html.endswith(">1</td>")  # counted as met
+    assert len(filled) == len(season) and filled.met.notna().all()
+    assert season.met.isna().sum() == 1  # the record itself is unchanged
+    # a day the job did not run is not added to the season table
+    other = later.assign(issue_date=ISSUE - pd.Timedelta(days=3))
+    assert len(notify.with_later(season, other)) == len(season)
+    # only the triggers calculated later are replaced: a second trigger still missing stays
+    two = day_table(met | {"adjumani": [None, None]})
+    two["issue_date"] = ISSUE - pd.Timedelta(days=1)
+    two.loc[two.index[-1], "trigger"] = "lake"
+    season2 = pd.concat([two, today], ignore_index=True)
+    part = two[(two.zone == "adjumani") & (two.trigger != "lake")].assign(met=False)
+    html = row(notify.season_html(notify.with_later(season2, part)))
+    assert notify._GAP in html and "readings missing for 18 November" in html
+
+
+def test_later_readings_never_replace_a_place_the_job_evaluated_on_the_day(tmp_path, monkeypatch):
+    met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    today = day_table(met)  # 19 Nov
+    day18 = day_table(met | {"elgon": [True, None]})  # one trigger: met at P1, P2 missing
+    day18["issue_date"] = ISSUE - pd.Timedelta(days=1)
+    elgon = day18.zone.eq("elgon")
+    day18.loc[elgon, "place"] = ["P1", "P2"]
+    season = pd.concat([day18, today], ignore_index=True)
+    # the fill re-reads the trigger at every place, with a different input: P1 not met there
+    later = day18[elgon].assign(met=False)
+    filled = notify.with_later(season, later)
+    e = filled[filled.zone.eq("elgon") & filled.issue_date.eq(day18.issue_date.iloc[0])]
+    assert dict(zip(e.place, e.met, strict=True)) == {"P1": True, "P2": False}
+    row = notify.season_html(filled)
+    row = row[row.index(notify.ZONE_LABEL["elgon"]) :].split("</tr>")[0]
+    assert "first provisionally met 18 Nov" in row and row.endswith(">1</td>")
+    # the chart reads the same rows: one reading per place, the job's own at P1
+    seen = []
+    monkeypatch.setattr(notify, "closeness", lambda df: seen.append(df) or df.value * 0)
+    monkeypatch.setattr(notify.plt, "close", lambda fig: None)
+    notify.chart(season, tmp_path / "c.png", later)
+    rows = seen[0][seen[0].zone.eq("elgon") & seen[0].issue_date.eq(day18.issue_date.iloc[0])]
+    assert sorted(rows.place) == ["P1", "P2"] and rows.set_index("place").met["P1"]
+
+
+def test_teso_detail_at_zero_share_names_only_the_highest_median():
+    q = forecast({})  # no member over anywhere
+    q[:, 5, 0, 0] = 4.0  # district B: median 0.4x at the 144 h step only
+    b = ev.teso(q, UNITS, ISSUE).set_index("place").loc["B", "detail"]
+    assert b == "District B district, 24 Nov: median forecast 40% of the 1-in-5-year flow"
+
+
+def test_season_table_keeps_an_old_day_met_later_after_it_leaves_the_chart():
+    met = {"teso_kyoga": [False], "elgon": [False], "karamoja": [False], "adjumani": [False]}
+    today = day_table(met)  # 19 Nov
+    gap = day_table(met | {"adjumani": [None]})
+    gap["issue_date"] = ISSUE - pd.Timedelta(days=20)  # 30 Oct: outside the chart's two weeks
+    season = pd.concat([gap, today], ignore_index=True)
+    later = gap[gap.zone == "adjumani"].assign(met=True)
+    _, body = notify.render(today, season, "chart.png", history=later.iloc[:0], later=later)
+    row = body[body.index(notify.ZONE_LABEL["adjumani"]) :].split("</tr>")[0]
+    assert "first met 30 Oct" in row and row.endswith(">1</td>")
+
+
+def test_email_has_no_first_person_and_a_sized_chart():
+    met = {"teso_kyoga": [False], "elgon": [True], "karamoja": [None], "adjumani": [False]}
+    day = day_table(met)
+    subject, body = notify.render(day, day, "chart.png", "GloFAS v4 is still operational")
+    text = re.sub(r"<[^>]+>", " ", subject + body)
+    assert not re.search(r"(?i)\b(our|we|us)\b", text)
+    assert "<img src='chart.png' width='760'" in body  # Outlook sizes images by the attribute
+
+
+def test_page_reads_the_teso_median_from_old_and_new_detail_lines():
+    d = pd.Series(
+        [
+            "highest member median 0.32 x the 5-year level: X (admin 4), step 1 d",
+            "highest median forecast 32% of the 1-in-5-year flow: X sub-county, 1 Dec",
+        ]
+    )
+    old = d.str.extract(r"median ([\d.]+) x")[0].astype(float)
+    new = d.str.extract(r"median forecast ([\d.]+)%")[0].astype(float) / 100
+    assert old.fillna(new).tolist() == pytest.approx([0.32, 0.32])
 
 
 def test_backfilled_keeps_only_the_last_two_weeks(monkeypatch):
@@ -1366,20 +1499,27 @@ def test_caption_names_filled_triggers_apart_from_days_not_run():
     fills = only_gaps(evaluated(gap_day("2026-11-18")))
     history = pd.concat([history_days("2026-11-16"), fills], ignore_index=True)
     _, body = notify.render(today, season, "chart.png", history=history)
-    assert "readings for 16 November were calculated later from archived data" in body
     assert (
-        "Readings the daily job could not make on the day were calculated later, once the data"
-        " were available, and are not counted in the season table: Teso / Lake Kyoga and Mount"
-        " Elgon on 18 November." in body
+        "Calculated later: 16 November, from archived data (no daily run; not in the season"
+        " table); Teso / Lake Kyoga and Mount Elgon on 18 November, once the data were"
+        " available." in body
     )
-    assert notify.season_html(season) in body  # the season table stays on the record
+    # the season table counts the readings calculated later for the day the job ran, not the
+    # day it did not run
+    table = notify.season_html(notify.with_later(season, history))
+    assert table in body and table != notify.season_html(season)
+    assert table == notify.season_html(notify.with_later(season, fills))
     _, only_filled = notify.render(today, season, "chart.png", history=fills)
-    assert "did not run" not in only_filled and "Elgon on 18 November." in only_filled
+    assert "archived" not in only_filled
+    assert "Calculated later: Teso / Lake Kyoga and Mount Elgon on 18 November, once" in only_filled
     rain = evaluated(gap_day("2026-11-17"))
     rain = rain[rain.zone.eq("karamoja")]  # another day, another zone
     season = pd.concat([gap_day("2026-11-17"), season], ignore_index=True)
     _, mixed = notify.render(today, season, "chart.png", history=pd.concat([fills, rain]))
-    assert "season table: Karamoja on 17 November; Teso / Lake Kyoga and Mount Elgon on 18" in mixed
+    assert (
+        "Calculated later: Karamoja on 17 November; Teso / Lake Kyoga and Mount Elgon on 18"
+        " November, once the data were available." in mixed
+    )
 
 
 def test_recent_gaps_newest_first_skipping_today_old_and_filled_days(monkeypatch, blob):

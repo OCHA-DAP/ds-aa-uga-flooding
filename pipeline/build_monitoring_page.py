@@ -127,7 +127,11 @@ def collect(year: int) -> dict:
     D: dict = {"days": S.iso}
 
     t = s[s.zone == "teso_kyoga"].copy()
-    t["median"] = t.detail.str.extract(r"median ([\d.]+) x")[0].astype(float)
+    # the detail line's median, in either wording: "median 0.32 x the 5-year level" (rows made
+    # by the code before 1 Dec 2026) or "median forecast 32% of the 1-in-5-year flow"
+    old = t.detail.str.extract(r"median ([\d.]+) x")[0].astype(float)
+    new = t.detail.str.extract(r"median forecast ([\d.]+)%")[0].astype(float) / 100
+    t["median"] = old.fillna(new)
     D["teso"] = {
         "share": S.per_day(t),
         "median": S.per_day(t, "median"),
