@@ -9,7 +9,8 @@ Environment:
   WAIT_UNTIL_UTC    HH:MM, default 15:45
   DRY_RUN, TEST_EMAIL, LISTMONK_LIST_ID, LISTMONK_TEST_LIST_ID   see monitoring/notify.py
 
-After the email (not in a dry run), earlier issue days of the last two weeks with a trigger not
+After the email (the scheduled run only: not a dry run or a re-run of a past day), earlier
+issue days of the last two weeks with a trigger not
 evaluated get one more try each (monitoring/backfill.py), stored apart from the record for the
 next day's chart.
 
@@ -142,7 +143,9 @@ def main() -> None:
         print(f"WARNING: Listmonk did not confirm delivery of campaign {result.get('campaign')}")
     if result.get("sent") and not result.get("test"):
         mark_sent(result, sent_blob)  # the full record, with the delivery check
-    if not dry:  # earlier days' gaps, once the email is out: for the next day's chart
+    # Earlier days' gaps, once the email is out, for the next day's chart. Not in a re-run of a
+    # past day: with queueing on, a long fill would hold up the next scheduled run.
+    if not dry and not rerun:
         try:
             backfill.fill_recent_gaps(season, inp)
         except Exception as err:  # noqa: BLE001 - the email is out; a gap stays a gap

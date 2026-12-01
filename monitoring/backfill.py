@@ -47,9 +47,10 @@ KEY = ["zone", "trigger"]
 # issue, so a day tried again later asks for an area it has not asked for in the last 20 hours.
 FILL_NUDGE, FILL_NUDGES = 30, 20
 FILL_WAIT = timedelta(minutes=20)  # per day: a stalled EWDS request must not hold the job
-# The daily task's timeout is 8 h (databricks.yml timeout_seconds 28800): stop starting days, and
-# give up on a request, with a margin before it.
-JOB_BUDGET = timedelta(hours=7, minutes=30)
+# The daily task's timeout is 8 h from its start (databricks.yml timeout_seconds 28800); run.py is
+# imported a few minutes in (cluster setup). Stop starting days, and give up on a GloFAS request,
+# 7 h after the import: about 50 min before the timeout for the last day's other sources.
+JOB_BUDGET = timedelta(hours=7)
 
 
 def _in(rows: pd.DataFrame, keys: pd.DataFrame) -> pd.Series:
@@ -81,24 +82,35 @@ def store(rows: pd.DataFrame) -> pd.DataFrame:
     return rows
 
 
+def todo(record: pd.DataFrame, inp, filled=frozenset(), skip=frozenset()) -> set[tuple[str, str]]:
+    """The (zone, trigger) of a day's record still to fill: not evaluated, not in `filled`, and
+    not made by a part of evaluate_issue in `skip` (run.PARTS)."""
+    return {k for k in gaps(record) - set(filled) if R.part_of(*k, inp) not in skip}
+
+
 def fill_gaps(
     issue: date,
     inp,
     record: pd.DataFrame,
     filled: set[tuple[str, str]] = frozenset(),
     deadline: datetime | None = None,
+    skip: set[str] = frozenset(),
 ) -> pd.DataFrame | None:
     """On a day the job ran: evaluate the triggers `record` (that day's rows) has not evaluated,
-    except those already in `filled`, and store the ones now evaluated at every place. Returns
-    the stored rows, or None when there is nothing to fill or nothing came through."""
-    todo = gaps(record) - set(filled)
-    if not todo:
+    except those in `filled` or made by a part in `skip`, reading only their own sources, and
+    store the ones now evaluated at every place. Returns the stored rows, or None when there is
+    nothing to fill or nothing came through."""
+    keys = todo(record, inp, filled, skip)
+    if not keys:
         return None
-    since = datetime.now(UTC) - datetime(issue.year, issue.month, issue.day, tzinfo=UTC)
-    R._NUDGE.setdefault(issue, FILL_NUDGE + int(since / timedelta(hours=1)) % FILL_NUDGES)
-    out = R.evaluate_issue(issue, inp, live=False, gl_deadline=deadline)
+    need = {R.part_of(*k, inp) for k in keys}
+    if "glofas" in need:  # never an area this issue was asked for before (FILL_NUDGE)
+        since = datetime.now(UTC) - datetime(issue.year, issue.month, issue.day, tzinfo=UTC)
+        k = FILL_NUDGE + int(since / timedelta(hours=1)) % FILL_NUDGES
+        R._NUDGE[issue] = max(R._NUDGE.get(issue, 0), k)
+    out = R.evaluate_issue(issue, inp, live=False, gl_deadline=deadline, need=need)
     want = pd.Series(
-        [k in todo for k in zip(out.zone, out.trigger, strict=True)], index=out.index, dtype=bool
+        [k in keys for k in zip(out.zone, out.trigger, strict=True)], index=out.index, dtype=bool
     )
     rows = complete(out[want])
     if rows.empty:
@@ -113,9 +125,10 @@ def fill_gaps(
 
 
 def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> list[date]:
-    """For the daily job, after its email: one try per earlier issue day of the last
-    notify.RECENT_DAYS whose record (`season`) has a trigger not evaluated and not yet filled,
-    newest first. Never raises; returns the days it filled."""
+    """For the daily job, after its email: one try per earlier issue day that the next day's
+    email draws (notify.RECENT_DAYS) whose record (`season`) has a trigger not evaluated and not
+    yet filled, newest first. Once a GloFAS fill uses its whole FILL_WAIT (EWDS stalled), no more
+    GloFAS this run. Never raises; returns the days it filled."""
     from monitoring import notify
 
     today = today or datetime.now(UTC).date()
@@ -127,9 +140,9 @@ def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> li
         print(f"backfill: stored fills not read ({type(err).__name__}); trying every gap")
         held = None
     d = pd.Series(pd.to_datetime(season.loc[season.met.isna(), "issue_date"].unique()))
-    d = d[notify.recent(d, today) & (d < pd.Timestamp(today))]
+    d = d[notify.recent(d, today + timedelta(days=1)) & (d < pd.Timestamp(today))]
     days = sorted((t.date() for t in d), reverse=True)
-    done = []
+    done, skip = [], set()
     for issue in days:
         if datetime.now(UTC) >= stop:
             print(f"backfill: out of time; {issue} and earlier left for the next run")
@@ -139,15 +152,22 @@ def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> li
         if held is not None:
             mine = held[held.issue_date == pd.Timestamp(issue)]
             filled = set(map(tuple, complete(mine)[KEY].drop_duplicates().to_numpy()))
+        t0 = datetime.now(UTC)
         try:
+            glofas = "glofas" in {R.part_of(*k, inp) for k in todo(record, inp, filled, skip)}
             got = fill_gaps(
-                issue, inp, record, filled, deadline=min(datetime.now(UTC) + FILL_WAIT, stop)
+                issue, inp, record, filled, deadline=min(t0 + FILL_WAIT, stop), skip=skip
             )
         except Exception as err:  # noqa: BLE001 - the day stays a gap; the next run tries again
             print(f"backfill {issue}: failed ({type(err).__name__}: {str(err)[:120]})")
             continue
+        finally:
+            if datetime.now(UTC) - t0 >= FILL_WAIT:  # a stalled EWDS queue: leave it alone
+                skip.add("glofas")
         if got is not None:
             done.append(issue)
+        if glofas and "glofas" in skip:
+            print("backfill: EWDS held a GloFAS request the whole wait; no more GloFAS this run")
     return done
 
 

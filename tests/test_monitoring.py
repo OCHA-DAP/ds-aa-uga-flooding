@@ -1062,7 +1062,7 @@ def daily_run(monkeypatch):
     monkeypatch.setenv("MONITORING_DATE", "2026-11-19")
     monkeypatch.delenv("DRY_RUN", raising=False)
     monkeypatch.setattr(R, "Inputs", lambda: None)
-    monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live: day)
+    monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live, **kw: day)
     monkeypatch.setattr(R, "blob_exists", lambda blob: False)
     monkeypatch.setattr(R, "glofas_version_status", lambda: "checked")
     monkeypatch.setattr(R, "glofas_v4_retired", list)
@@ -1227,6 +1227,15 @@ FILL_BY = datetime(2026, 11, 20, 16, 20, tzinfo=UTC)
 GAPS = {("teso_kyoga", "teso_kyoga trigger"), ("elgon", "elgon T2")}
 
 
+def _inp():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(cfg={"t2": {"short": "elgon T2"}})
+
+
+INP = _inp()  # part_of reads the Elgon T2 label from the config
+
+
 def gap_day(day: str = "2026-11-19") -> pd.DataFrame:
     """A day the job ran: Teso and Elgon T2 not evaluated; Elgon T3 and the rest evaluated."""
     d = day_table(
@@ -1269,14 +1278,15 @@ def test_fill_stores_only_the_triggers_the_record_lacks(monkeypatch, blob):
 
     rec, asked = gap_day(), []
 
-    def later(issue, inp, live, gl_deadline=None):
-        asked.append((live, gl_deadline))
+    def later(issue, inp, live, gl_deadline=None, need=None):
+        asked.append((live, gl_deadline, need))
         return evaluated(rec)
 
     monkeypatch.setattr(R, "evaluate_issue", later)
-    out = backfill.fill_gaps(ISSUE.date(), None, rec, deadline=FILL_BY)
+    R._NUDGE[ISSUE.date()] = 5  # a re-run in this process has asked for areas 0-4
+    out = backfill.fill_gaps(ISSUE.date(), INP, rec, deadline=FILL_BY)
     assert set(zip(out.zone, out.trigger, strict=True)) == GAPS and out.met.eq(False).all()
-    assert asked == [(False, FILL_BY)]  # archived products, the fill's own GloFAS deadline
+    assert asked == [(False, FILL_BY, {"glofas"})]  # archived, own deadline, GloFAS only
     assert set(blob) == {
         f"{R.BACKFILL}/daily/2026-11-19.parquet",
         f"{R.BACKFILL}/season/2026.parquet",
@@ -1290,14 +1300,15 @@ def test_fill_leaves_out_a_trigger_still_missing_a_place(monkeypatch, blob):
     rec = gap_day()
     later = evaluated(rec)
     later.loc[later.zone.eq("teso_kyoga"), "met"] = None
-    monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live, gl_deadline=None: later)
-    out = backfill.fill_gaps(ISSUE.date(), None, rec)
+    monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live, **kw: later)
+    out = backfill.fill_gaps(ISSUE.date(), INP, rec)
     assert set(zip(out.zone, out.trigger, strict=True)) == {("elgon", "elgon T2")}
     later.loc[later.zone.eq("elgon"), "met"] = None
     blob.clear()
-    assert backfill.fill_gaps(ISSUE.date(), None, rec) is None and blob == {}
+    assert backfill.fill_gaps(ISSUE.date(), INP, rec) is None and blob == {}
     monkeypatch.setattr(R, "evaluate_issue", lambda *a, **k: pytest.fail("nothing to fill"))
-    assert backfill.fill_gaps(ISSUE.date(), None, rec, filled=GAPS) is None
+    assert backfill.fill_gaps(ISSUE.date(), INP, rec, filled=GAPS) is None
+    assert backfill.fill_gaps(ISSUE.date(), INP, rec, skip={"glofas"}) is None
 
 
 def test_a_trigger_filled_again_replaces_its_own_rows_only(blob):
@@ -1357,31 +1368,37 @@ def test_caption_names_filled_triggers_apart_from_days_not_run():
     _, body = notify.render(today, season, "chart.png", history=history)
     assert "readings for 16 November were calculated later from archived data" in body
     assert (
-        "On 18 November, the readings for Teso / Lake Kyoga and Mount Elgon that the daily job"
-        " could not make on the day were calculated later" in body
+        "Readings the daily job could not make on the day were calculated later, once the data"
+        " were available, and are not counted in the season table: Teso / Lake Kyoga and Mount"
+        " Elgon on 18 November." in body
     )
     assert notify.season_html(season) in body  # the season table stays on the record
     _, only_filled = notify.render(today, season, "chart.png", history=fills)
-    assert "did not run" not in only_filled and "On 18 November" in only_filled
+    assert "did not run" not in only_filled and "Elgon on 18 November." in only_filled
+    rain = evaluated(gap_day("2026-11-17"))
+    rain = rain[rain.zone.eq("karamoja")]  # another day, another zone
+    season = pd.concat([gap_day("2026-11-17"), season], ignore_index=True)
+    _, mixed = notify.render(today, season, "chart.png", history=pd.concat([fills, rain]))
+    assert "season table: Karamoja on 17 November; Teso / Lake Kyoga and Mount Elgon on 18" in mixed
 
 
 def test_recent_gaps_newest_first_skipping_today_old_and_filled_days(monkeypatch, blob):
     from monitoring import backfill
 
-    days = ["2026-11-05", "2026-11-10", "2026-11-17", "2026-11-18", "2026-11-19"]
+    days = ["2026-11-06", "2026-11-10", "2026-11-17", "2026-11-18", "2026-11-19"]
     season = pd.concat([gap_day(d) for d in days], ignore_index=True)
     blob[f"{R.BACKFILL}/season/2026.parquet"] = only_gaps(evaluated(gap_day("2026-11-18")))
     asked = []
 
-    def later(issue, inp, live, gl_deadline=None):
+    def later(issue, inp, live, gl_deadline=None, need=None):
         asked.append((issue, gl_deadline))
         return evaluated(gap_day(f"{issue:%Y-%m-%d}"))
 
     monkeypatch.setattr(R, "evaluate_issue", later)
     t0 = datetime.now(UTC)
-    filled = backfill.fill_recent_gaps(season, None, today=ISSUE.date())
+    filled = backfill.fill_recent_gaps(season, INP, today=ISSUE.date())
     want = [pd.Timestamp("2026-11-17").date(), pd.Timestamp("2026-11-10").date()]
-    assert [a for a, _ in asked] == want == filled  # 19 Nov is today, 5 Nov is past two weeks
+    assert [a for a, _ in asked] == want == filled  # 19 Nov is today; tomorrow's chart starts 7 Nov
     assert all(t0 < dl <= datetime.now(UTC) + backfill.FILL_WAIT for _, dl in asked)
 
 
@@ -1394,10 +1411,10 @@ def test_recent_gaps_never_raise_and_stop_when_out_of_time(monkeypatch, blob):
         raise ConnectionError("EWDS down")
 
     monkeypatch.setattr(R, "evaluate_issue", down)
-    assert backfill.fill_recent_gaps(season, None, today=ISSUE.date()) == []
+    assert backfill.fill_recent_gaps(season, INP, today=ISSUE.date()) == []
     monkeypatch.setattr(R, "_STARTED", datetime.now(UTC) - backfill.JOB_BUDGET)
     monkeypatch.setattr(R, "evaluate_issue", lambda *a, **k: pytest.fail("past the job budget"))
-    assert backfill.fill_recent_gaps(season, None, today=ISSUE.date()) == []
+    assert backfill.fill_recent_gaps(season, INP, today=ISSUE.date()) == []
 
 
 def test_backfill_cli_fills_a_day_the_job_ran_with_gaps(monkeypatch, blob):
@@ -1405,10 +1422,8 @@ def test_backfill_cli_fills_a_day_the_job_ran_with_gaps(monkeypatch, blob):
 
     rec = gap_day("2026-11-18")
     blob[f"{R.OUT}/daily/2026-11-18.parquet"] = rec
-    monkeypatch.setattr(R, "Inputs", lambda: None)
-    monkeypatch.setattr(
-        R, "evaluate_issue", lambda issue, inp, live, gl_deadline=None: evaluated(rec)
-    )
+    monkeypatch.setattr(R, "Inputs", _inp)
+    monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live, **kw: evaluated(rec))
     backfill.main("2026-11-18")
     held = blob[f"{R.BACKFILL}/daily/2026-11-18.parquet"]
     assert set(zip(held.zone, held.trigger, strict=True)) == GAPS
@@ -1418,6 +1433,12 @@ def test_backfill_cli_fills_a_day_the_job_ran_with_gaps(monkeypatch, blob):
 def test_daily_fills_earlier_gaps_after_the_email_never_in_a_dry_run(monkeypatch, daily_run):
     from monitoring import backfill
 
+    class Clock(datetime):  # the scheduled run: the issue day is today
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 19, 12, tzinfo=UTC)
+
+    monkeypatch.setattr(daily, "datetime", Clock)
     order = []
     monkeypatch.setattr(R, "backfilled", lambda season, days: None)
     monkeypatch.setattr(backfill, "fill_recent_gaps", lambda season, inp: order.append("fill"))
@@ -1430,6 +1451,9 @@ def test_daily_fills_earlier_gaps_after_the_email_never_in_a_dry_run(monkeypatch
     monkeypatch.setattr(notify, "send", lambda d, s, **kw: order.append("send") or {"sent": False})
     daily.main()
     assert order == ["send", "fill"]
+    monkeypatch.setenv("MONITORING_DATE", "2026-11-18")  # a re-run of a past day
+    daily.main()
+    assert order == ["send", "fill", "send"]
 
     def broken(season, inp):
         raise OSError("blob down")
@@ -1458,3 +1482,49 @@ def test_glofas_issue_keeps_to_a_given_deadline(monkeypatch):
     monkeypatch.setattr(R, "_STARTED", datetime.now(UTC) - timedelta(hours=4))  # day's wait over
     by = datetime.now(UTC) + timedelta(minutes=20)
     assert R.glofas_issue(old, deadline=by) is None and seen == [by]
+
+
+def test_fill_reads_only_the_sources_of_the_missing_triggers(monkeypatch, blob, quiet_feeds):
+    from monitoring import backfill
+
+    rec = gap_day()
+    rec["met"] = rec.met.astype(object)
+    rec.loc[rec.zone.isin(["teso_kyoga", "elgon"]), "met"] = False
+    rec.loc[rec.zone.eq("karamoja"), "met"] = None  # only the CHIRPS3-GEFS rain is missing
+    monkeypatch.setattr(R, "glofas_issue", lambda *a, **k: pytest.fail("GloFAS requested"))
+    monkeypatch.setattr(feeds, "gefs_c00_72h", lambda *a: pytest.fail("GEFS requested"))
+    monkeypatch.setattr(feeds, "cpc_soil", lambda *a: pytest.fail("CPC requested"))
+    out = R.evaluate_issue(ISSUE.date(), fake_inputs(), live=False, need={"chirps"})
+    assert "karamoja" in set(out.zone) <= {"karamoja", "adjumani"}  # no GloFAS or T3 rows
+    assert not out.trigger.eq("Lake Kyoga 180-day rise").any()  # and no lake
+    asked = []
+    monkeypatch.setattr(
+        R, "evaluate_issue", lambda issue, inp, live, **kw: asked.append(kw["need"]) or out
+    )
+    backfill.fill_gaps(ISSUE.date(), INP, rec)
+    assert asked == [{"chirps"}]
+    assert R.part_of("adjumani", "Lake Kyoga 180-day rise", INP) == "lake"
+    assert R.part_of("elgon", "elgon T3", INP) == "t3"
+
+
+def test_a_stalled_glofas_fill_stops_glofas_for_the_rest_of_the_run(monkeypatch, blob):
+    from monitoring import backfill
+
+    rain_gap = gap_day("2026-11-16")
+    rain_gap["met"] = rain_gap.met.astype(object)
+    rain_gap.loc[rain_gap.zone.isin(["teso_kyoga", "elgon"]), "met"] = False
+    rain_gap.loc[rain_gap.zone.eq("karamoja"), "met"] = None
+    season = pd.concat([rain_gap, gap_day("2026-11-17"), gap_day("2026-11-18")])
+    asked = []
+
+    def stalled(issue, inp, live, gl_deadline=None, need=None):
+        asked.append((issue.day, need))
+        out = evaluated(gap_day(f"{issue:%Y-%m-%d}"))
+        if "glofas" in need:
+            out.loc[out.zone.isin(["teso_kyoga", "elgon"]), "met"] = None  # EWDS never delivered
+        return out
+
+    monkeypatch.setattr(R, "evaluate_issue", stalled)
+    monkeypatch.setattr(backfill, "FILL_WAIT", timedelta(0))  # every try uses its whole wait
+    backfill.fill_recent_gaps(season, INP, today=ISSUE.date())
+    assert asked == [(18, {"glofas"}), (16, {"chirps"})]  # 17 Nov: no second GloFAS request

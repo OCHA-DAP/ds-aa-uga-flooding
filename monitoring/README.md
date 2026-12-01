@@ -34,11 +34,13 @@ uv run python monitoring/backfill.py 2026-11-17             # a day not run, or 
 
 `backfill.py` works out one issue day the daily job did not run, or, on a day it ran, only the
 triggers it could not evaluate (one day per process; it refuses today or later, and a day the job
-evaluated in full). The readings the job made on the day are never replaced. The daily job does
-the second part itself: after its email (not in a dry run) it gives each earlier issue day of the
-last two weeks with a trigger not evaluated one more try, 20 minutes at most per day, newest
-first, so the next day's chart has it (most often GloFAS, when EWDS delivered the issue late or
-with members missing). The email draws backfilled readings of the last two weeks
+evaluated in full). The readings the job made on the day are never replaced, and only the
+sources of the missing triggers are read again. The scheduled run does the second part itself:
+after its email (not in a dry run or a re-run of a past day) it gives each earlier issue day that
+the next day's chart draws, with a trigger not evaluated, one more try, newest first, so the next
+day's chart has it (most often GloFAS, when EWDS delivered the issue late or with members
+missing). Each GloFAS request waits 20 minutes at most; once one uses the whole wait, the run asks
+EWDS for no more. No day is started later than 7 hours after the job's start. The email draws backfilled readings of the last two weeks
 (`notify.RECENT_DAYS`) on its chart like the others, names them in the chart caption, and leaves
 them out of the season table and the run count; older ones are kept but not drawn. A day not run
 is stored only with every trigger evaluated, and a filled trigger only with every place

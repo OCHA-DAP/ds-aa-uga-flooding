@@ -260,18 +260,49 @@ def _try(what: str, fn):
         return None, f"{what} failed ({why[:120]})"
 
 
+PARTS = ("glofas", "t3", "chirps", "lake")  # what evaluate_issue reads, source by source
+
+
+def part_of(zone: str, trigger: str, inp: Inputs) -> str:
+    """The part of evaluate_issue (PARTS) that makes a trigger's rows."""
+    if zone == "teso_kyoga":
+        return "glofas"
+    if zone == "elgon":
+        return "glofas" if trigger == inp.cfg["t2"].get("short", "partner T2") else "t3"
+    if zone == "adjumani" and trigger == "Lake Kyoga 180-day rise":
+        return "lake"
+    return "chirps"
+
+
 def evaluate_issue(
     issue: date,
     inp: Inputs,
     live: bool,
     rain72: pd.DataFrame | None = None,
     gl_deadline: datetime | None = None,
+    need: set[str] | None = None,
 ) -> pd.DataFrame:
+    """All four zones for one issue day; with `need` (a subset of PARTS), only those parts, so a
+    backfill of one missing trigger fetches only its own source."""
+    need = set(PARTS) if need is None else set(need)
     ts = pd.Timestamp(issue)
     parts = []
-    t2_label = inp.cfg["t2"].get("short", "partner T2")
-    t3_label = inp.cfg.get("t3", {}).get("short", "partner T3")
+    if "glofas" in need:
+        parts += _glofas_part(issue, inp, live, ts, gl_deadline)
+    if "t3" in need:
+        parts += _t3_part(issue, inp, live, ts, rain72)
+    if "chirps" in need:
+        parts += _chirps_part(issue, inp, ts)
+    if "lake" in need:
+        parts += _lake_part(issue, inp, ts)
+    out = pd.concat([p for p in parts if len(p)], ignore_index=True)
+    out.insert(0, "issue_date", ts)
+    return out
 
+
+def _glofas_part(issue, inp, live, ts, gl_deadline) -> list[pd.DataFrame]:
+    parts = []
+    t2_label = inp.cfg["t2"].get("short", "partner T2")
     retired = glofas_v4_retired() if live else []
     gl_source = "GloFAS"
     if retired:  # nothing is requested: the thresholds do not apply to the new version
@@ -302,8 +333,12 @@ def evaluate_issue(
     else:
         why = gl_why if q is None else short
         parts.append(missing("elgon", t2_label, gl_source, issue, why))
+    return parts
 
-    # T3 rain: the GEFS control run, the series the backtest was calibrated on
+
+def _t3_part(issue, inp, live, ts, rain72) -> list[pd.DataFrame]:
+    """T3 rain: the GEFS control run, the series the backtest was calibrated on."""
+    t3_label = inp.cfg.get("t3", {}).get("short", "partner T3")
     err = None
     if rain72 is None:
         rain72, err = _try("GEFS control", lambda: feeds.gefs_c00_72h(issue, inp.elgon_adm))
@@ -316,14 +351,16 @@ def evaluate_issue(
         ),
     )
     soil = soil[soil.pcode.isin(inp.elgon_adm.ADM2_PCODE)] if soil is not None else None
-    if rain72 is None or rain72.empty:
-        why = err or "the 00 UTC GEFS control run is not published yet"
-        parts.append(missing("elgon", t3_label, "GEFS control", issue, why))
-    else:
+    why = err or "the 00 UTC GEFS control run is not published yet"
+    if rain72 is not None and not rain72.empty:
         if soil is None:
             print(f"CPC soil moisture: {soil_err or 'no file in the last 7 days'}")
-        parts.append(ev.elgon_t3(rain72, soil, inp.soil_hist, inp.cfg, ts))
+        return [ev.elgon_t3(rain72, soil, inp.soil_hist, inp.cfg, ts)]
+    return [missing("elgon", t3_label, "GEFS control", issue, why)]
 
+
+def _chirps_part(issue, inp, ts) -> list[pd.DataFrame]:
+    parts = []
     cg, err = _try("CHIRPS3-GEFS", lambda: feeds.chirps3_gefs(issue, inp.polys))
     for z in ("karamoja", "adjumani"):
         if cg is not None:
@@ -331,15 +368,14 @@ def evaluate_issue(
         else:
             why = err or "issue not published"
             parts.append(missing(z, "CHIRPS3-GEFS 5-day rain", "CHIRPS3-GEFS", issue, why))
+    return parts
+
+
+def _lake_part(issue, inp, ts) -> list[pd.DataFrame]:
     lake, err = _try("Lake Kyoga (NASA GWM)", lambda: ev.adjumani_lake(inp.passes, inp.thr, ts))
     if lake is not None:
-        parts.append(lake)
-    else:
-        parts.append(missing("adjumani", "Lake Kyoga 180-day rise", "NASA GWM", issue, err))
-
-    out = pd.concat([p for p in parts if len(p)], ignore_index=True)
-    out.insert(0, "issue_date", ts)
-    return out
+        return [lake]
+    return [missing("adjumani", "Lake Kyoga 180-day rise", "NASA GWM", issue, err)]
 
 
 def zone_summary(day: pd.DataFrame) -> pd.DataFrame:

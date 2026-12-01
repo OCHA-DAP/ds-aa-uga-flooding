@@ -498,11 +498,18 @@ def render(
                 " counted in the season table."
             )
         if ran.any():
-            names = [ZONE_LABEL[z] for z in zones() if z in set(history.zone[ran])]
+            by_day = history[ran].groupby("issue_date").zone.agg(frozenset)
+            groups = []
+            for zs, days in by_day.groupby(by_day, sort=False):
+                names = _and([ZONE_LABEL[z] for z in zones() if z in zs])
+                groups.append(
+                    (days.index.min(), f"{names} on {_days_text(days.index.to_series())}")
+                )
             paler += (
-                f" On {_days_text(history.issue_date[ran])}, the readings for {_and(names)} that"
-                " the daily job could not make on the day were calculated later, once the data"
-                " were available, and are not counted in the season table."
+                " Readings the daily job could not make on the day were calculated later, once the"
+                " data were available, and are not counted in the season table: "
+                + "; ".join(g for _, g in sorted(groups))
+                + "."
             )
     body = f"""
 <p style='font-size:16px'><b>{head}</b> for the forecasts issued on {issue.day} {issue:%B %Y}.</p>
