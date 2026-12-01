@@ -45,6 +45,35 @@ PARTNER_LED = {
     "teso_kyoga": ("URCS", "the Uganda Red Cross Society (URCS)"),
     "elgon": ("FAO", "FAO"),
 }
+# Months a zone is out of its flood season (Pauline, 1 Dec 2026: Karamoja in November and
+# December). It is still evaluated and shown; the email labels it.
+OUT_OF_SEASON = {"karamoja": (11, 12)}
+SEASON_START = (10, 1)  # the monitoring window opens on 1 October (run.SEASON_MONTHS)
+
+
+_MONTH = dict(
+    enumerate(
+        [
+            "",
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ]
+    )
+)
+
+
+def out_of_season(z: str, month: int) -> bool:
+    return month in OUT_OF_SEASON.get(z, ())
 
 
 def zones() -> list[str]:
@@ -80,7 +109,7 @@ def closeness(day: pd.DataFrame) -> pd.Series:
 
 
 RECENT_DAYS = 14  # the last two weeks, today included: gaps this recent keep a season cell
-# yellow, and backfilled days this recent are on the chart
+# yellow
 
 
 def recent(dates: pd.Series, last) -> pd.Series:
@@ -126,18 +155,14 @@ MISSING_BAND = "#fff1c2"  # a lighter shade of the yellow _GAP cells
 
 
 def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None) -> Path:
-    """history: readings calculated later (monitoring/backfill.py), whole days the job did not
-    run and triggers a run could not evaluate; drawn like the record's readings, in place of the
-    record's not-evaluated rows they fill, and named in the caption (render)."""
-    if history is not None and len(history):
-        ran = history.issue_date.isin(season.issue_date.unique())
-        both = pd.concat([with_later(season, history), history[~ran]], ignore_index=True)
-    else:
-        both = season
+    """The season from 1 October to the last day: the record plus history, readings calculated
+    later (monitoring/backfill.py; with_later), drawn alike. A day with no reading is banded."""
+    both = with_later(season, history)
     s = both.assign(c=closeness(both))
     daily = s.groupby(["issue_date", "zone"]).c.max().unstack("zone")
     # every calendar day, so a day with no reading breaks the line instead of being bridged
-    daily = daily.reindex(pd.date_range(daily.index.min(), daily.index.max(), freq="D"))
+    first = min(daily.index.min(), pd.Timestamp(daily.index.max().year, *SEASON_START))
+    daily = daily.reindex(pd.date_range(first, daily.index.max(), freq="D"))
     fig, ax = plt.subplots(figsize=(8, 3.6), dpi=150)
     # data missing: a day with any zone not fully evaluated, or a day in the range with no run
     no_run = daily.index.difference(pd.DatetimeIndex(both.issue_date.unique()))
@@ -157,7 +182,14 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
                 lw=1.2 if partner else 1.8,
                 marker="o",
                 ms=2.5,
-                label=f"{label} ({PARTNER_LED[z][0]})" if partner else label,
+                label=(
+                    f"{label} ({PARTNER_LED[z][0]})"
+                    if partner
+                    # the chart spans the season: say from when the zone is out of season
+                    else f"{label} (out of season from {_MONTH[min(OUT_OF_SEASON[z])]})"
+                    if out_of_season(z, daily.index.max().month)
+                    else label
+                ),
             )
             over = daily[z] >= 1
             if partner and over.any():  # a reading at its threshold is never drawn pale
@@ -190,7 +222,7 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
     ax.legend(
         fontsize=8,
         frameon=False,
-        ncol=5 if len(gap_days) else 4,  # one row: the legend fills column by column
+        ncol=3 if len(gap_days) else 4,  # with the missing-data entry, two rows: one is too wide
         columnspacing=1.2,
         handlelength=1.6,
         loc="upper left",
@@ -204,7 +236,7 @@ def chart(season: pd.DataFrame, path: Path, history: pd.DataFrame | None = None)
     )
     fig.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, facecolor="white")
+    fig.savefig(path, facecolor="white", bbox_inches="tight", pad_inches=0.15)  # keeps the legend
     plt.close(fig)
     return path
 
@@ -314,6 +346,8 @@ _TH = (
 _TD = "padding:6px 8px;border-bottom:1px solid #e3e6ea;vertical-align:top"
 # Result cells: red = met, green = not met, yellow = not (fully) evaluated.
 _MET = "background-color:#c62828;color:#ffffff;font-weight:bold"
+# a trigger met earlier in the season (season table): pale, so only today's met reads as an alert
+_SEASON_MET = "background-color:#f8dcda;color:#7f1d1d"
 _NOT_MET = "background-color:#c8e6c9;color:#1b5e20"
 _GAP = "background-color:#ffe08a;color:#5c4300;font-weight:bold"
 _THRESHOLD = "font-style:italic;color:#555555"
@@ -325,8 +359,10 @@ _PARTNER = "background-color:#f1f2f4;color:#5f6368;border-bottom-color:#d0d5db"
 def _state_style(state: str) -> str:
     """Background for a result cell. "not met" with some places not evaluated is a gap, not a
     clean "not met", so it is yellow."""
-    if state == "MET" or state.startswith("first met"):
+    if state == "MET":
         return _MET
+    if state.startswith("first met"):
+        return _SEASON_MET
     if "not evaluated" in state:
         return _GAP
     return _NOT_MET if state == "not met" else ""
@@ -337,14 +373,17 @@ def _grey(z: str) -> str:
     return f";{_PARTNER}" if z in PARTNER_LED else ""
 
 
-def _zone_cell(z: str, style: str = "", attrs: str = "") -> str:
-    """The zone's name; for a partner-led zone, in grey and with who confirms its trigger."""
+def _zone_cell(z: str, style: str = "", attrs: str = "", month: int | None = None) -> str:
+    """The zone's name; for a partner-led zone, in grey and with who confirms its trigger; for a
+    zone out of its flood season that month, labelled so."""
     label = ZONE_LABEL[z]
+    notes = []
+    if month is not None and out_of_season(z, month):
+        notes.append("out of season")
     if z in PARTNER_LED:
-        label += (
-            "<br><span style='font-size:11px;font-weight:normal'>for information; confirm "
-            f"with {PARTNER_LED[z][0]}</span>"
-        )
+        notes.append(f"for information; confirm with {PARTNER_LED[z][0]}")
+    if notes:
+        label += f"<br><span style='font-size:11px;font-weight:normal'>{'; '.join(notes)}</span>"
     return f"<td{attrs} style='{_TD}{style}{_grey(z)}'>{label}</td>"
 
 
@@ -407,13 +446,14 @@ def _table(head: list[str], body: str) -> str:
 
 
 def with_later(season: pd.DataFrame, history: pd.DataFrame | None) -> pd.DataFrame:
-    """The record with the places it could not evaluate on the day filled from the readings
-    calculated later (history), for the email's season table and chart. Every reading the job
-    made on the day is kept (a later fill can re-read a trigger at every place, with a different
-    input date); days the job did not run are not added; the record files are never changed."""
+    """The record plus the readings calculated later (history), for the email's season table and
+    chart: whole days the job did not run, and the places it could not evaluate on a day it ran.
+    Every reading the job made on the day is kept (a later fill can re-read a trigger at every
+    place, with a different input date); the record files are never changed."""
     if history is None or not len(history):
         return season
     key = ["issue_date", "zone", "trigger"]
+    not_run = history[~history.issue_date.isin(season.issue_date.unique())]
     gap = season.met.isna()
     gap_keys = pd.MultiIndex.from_frame(season.loc[gap, key].drop_duplicates())
     later = history[history.set_index(key).index.isin(gap_keys) & history.met.notna()]
@@ -421,27 +461,35 @@ def with_later(season: pd.DataFrame, history: pd.DataFrame | None) -> pd.DataFra
     later = later[~later.set_index([*key, "place"]).index.isin(have)]
     done = pd.MultiIndex.from_frame(later[key].drop_duplicates())
     empty = gap & season.set_index(key).index.isin(done)
-    return pd.concat([season[~empty], later], ignore_index=True)
+    return pd.concat([season[~empty], later, not_run], ignore_index=True)
 
 
 def season_html(season: pd.DataFrame) -> str:
-    gaps = season[season.met.isna() & recent(season.issue_date, season.issue_date.max())]
-    gap_days = {z: g.issue_date for z, g in gaps.groupby("zone")}
+    """The season since 1 October (the record plus the readings calculated later, with_later)."""
+    last = pd.Timestamp(season.issue_date.max())
+    start = pd.Timestamp(last.year, *SEASON_START)
+    window = pd.date_range(max(start, last - pd.Timedelta(days=RECENT_DAYS - 1)), last, freq="D")
+    gaps = season[season.met.isna() & recent(season.issue_date, last)]
     rows = ""
     for r in season_table(season).itertuples():
         state = season_state(r)
+        # a day in the last two weeks with no reading of the zone at all is a gap like a
+        # trigger not evaluated
+        seen = pd.DatetimeIndex(season.loc[season.zone == r.zone, "issue_date"].unique())
+        missing = window.difference(seen)
+        days = pd.DatetimeIndex(gaps.loc[gaps.zone == r.zone, "issue_date"].unique()).union(missing)
         # "not met" is green only if every day of the last two weeks has its readings: a day
         # without them could have been a day the trigger was met. Older gaps are not shown,
         # so one bad day does not keep the cell yellow all season.
-        style = _GAP if state == "not met" and r.recent_gaps else _state_style(state)
+        style = _GAP if state == "not met" and len(days) else _state_style(state)
         why = (
             "<br><span style='font-size:11px;font-weight:normal'>readings missing for "
-            f"{_days_text(gap_days[r.zone])}</span>"
+            f"{_days_text(days.to_series())}</span>"
             if style == _GAP and state == "not met"
             else ""
         )
         rows += (
-            f"<tr>{_zone_cell(r.zone)}"
+            f"<tr>{_zone_cell(r.zone, month=last.month)}"
             f"<td style='{_TD};{style}'>{_shown(r.zone, state)}{why}</td>"
             f"<td style='{_TD}{_grey(r.zone)}'>{r.days_met}</td></tr>"
         )
@@ -450,13 +498,16 @@ def season_html(season: pd.DataFrame) -> str:
 
 def results_html(day: pd.DataFrame) -> str:
     rows = trigger_rows(day)
+    month = pd.Timestamp(day.issue_date.iloc[0]).month
     body = ""
     for z in zones():
         zr = [r for r in rows if r["zone"] == z]
         g = _grey(z)
         for i, r in enumerate(zr):
             zone_cell = (
-                _zone_cell(z, ";font-weight:bold", f" rowspan='{2 * len(zr)}'") if i == 0 else ""
+                _zone_cell(z, ";font-weight:bold", f" rowspan='{2 * len(zr)}'", month)
+                if i == 0
+                else ""
             )
             last = i == len(zr) - 1
             sep = "" if last else ";border-bottom:none"
@@ -493,9 +544,9 @@ def render(
     later: pd.DataFrame | None = None,
 ) -> tuple[str, str]:
     """history: readings calculated later (whole days the job did not run, and triggers a run
-    could not evaluate) of the chart's two weeks; drawn on the chart and named in the caption.
-    later: every such reading of the season (default: history); the season table counts those
-    for the days the job ran (with_later), never the days it did not run."""
+    could not evaluate), drawn on the chart with the record. later: the same for the season table
+    (default: history). Both count with the record (with_later), so the email covers the season
+    from 1 October; it does not say which readings were calculated later."""
     issue = pd.Timestamp(day.issue_date.iloc[0])
     zmet = [z for z in zones() if day[day.zone == z].met.eq(True).any()]
     zgap = [z for z in zones() if z not in zmet and day[day.zone == z].met.isna().any()]
@@ -517,28 +568,11 @@ def render(
     h = "style='font-size:15px;margin:20px 0 6px'"
     caption = "Paler lines: zones shown for information." if PARTNER_LED else ""
     caption += " For a trigger with a rain and a soil-moisture condition, the chart shows the rain."
-    if history is not None and len(history):
-        ran = history.issue_date.isin(season.issue_date.unique())
-        parts = []
-        if (~ran).any():  # whole days the job did not run
-            parts.append(
-                f"{_days_text(history.issue_date[~ran])}, from archived data (no daily run; not in"
-                " the season table)"
-            )
-        if ran.any():  # triggers a run could not evaluate on the day
-            by_day = history[ran].groupby("issue_date").zone.agg(frozenset)
-            groups = []
-            for zs, days in by_day.groupby(by_day, sort=False):
-                names = _and([ZONE_LABEL[z] for z in zones() if z in zs])
-                groups.append(
-                    (days.index.min(), f"{names} on {_days_text(days.index.to_series())}")
-                )
-            parts.append("; ".join(g for _, g in sorted(groups)) + ", once the data were available")
-        caption += " Calculated later: " + "; ".join(parts) + "."
+    start = pd.Timestamp(issue.year, *SEASON_START)
     body = f"""
 <p style='font-size:16px'><b>{head}</b> for the forecasts issued on {issue.day} {issue:%B %Y}.</p>
 {partner_note()}
-<h3 {h}>Season so far</h3>
+<h3 {h}>Season so far: {start.day} {start:%B} to {issue.day} {issue:%B}</h3>
 {season_html(with_later(season, history if later is None else later))}
 <p style='margin:12px 0 0'><img src='{chart_url}' width='760'
 alt='closest reading to threshold by zone' style='width:100%;max-width:760px;height:auto'></p>

@@ -36,15 +36,18 @@ uv run python monitoring/backfill.py 2026-11-17             # a day not run, or 
 triggers it could not evaluate (one day per process; it refuses today or later, and a day the job
 evaluated in full). The readings the job made on the day are never replaced, and only the
 sources of the missing triggers are read again. The scheduled run does the second part itself:
-after its email (not in a dry run or a re-run of a past day) it gives each earlier issue day that
-the next day's chart draws, with a trigger not evaluated, one more try, newest first, so the next
+after its email (not in a dry run or a re-run of a past day) it gives each earlier issue day of the last two weeks
+with a trigger not evaluated one more try, newest first, so the next
 day's chart has it (most often GloFAS, when EWDS delivered the issue late or with members
 missing). Each GloFAS request waits 20 minutes at most; once one uses the whole wait, the run asks
-EWDS for no more. No day is started later than 7 hours after the job's start. The email draws backfilled readings of the last two weeks
-(`notify.RECENT_DAYS`) on its chart like the others and names them in the chart caption; older ones
-are kept but not drawn. Its season table counts the readings calculated later for the days the job
-ran (`notify.with_later`), so a filled trigger no longer shows as missing there; the days the job
-did not run stay out of the season table. The record files (`daily/`, `season/`) are never changed. A day not run
+EWDS for no more. No day is started later than 7 hours after the job's start. The email's chart and season table both cover the season
+since 1 October ("Season so far: 1 October to <issue day>"): the record plus every reading
+calculated later, without saying which ones were (`notify.with_later`: days the job did not run, and the places it could not
+evaluate on a day it ran, never replacing a reading it made). A day of the last two weeks with no
+reading of a zone shows as "readings missing". October 2026, before the job started, was calculated
+with `backfill.py`. The record files (`daily/`, `season/`) are never changed. Zones out of their
+flood season that month (`notify.OUT_OF_SEASON`: Karamoja in November and December) are still
+evaluated and labelled "out of season". A day not run
 is stored only with every trigger evaluated, and a filled trigger only with every place
 evaluated; if a product is missing from the archive for good, that gap stays in the chart.
 

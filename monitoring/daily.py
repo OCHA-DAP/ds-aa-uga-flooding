@@ -114,14 +114,13 @@ def main() -> None:
     season = day
     if R.blob_exists(season_blob):
         old = stratus.load_parquet_from_blob(season_blob, stage="dev")
-        season = pd.concat([old[old.issue_date != pd.Timestamp(issue)], day])
+        # the season up to this issue: a re-run of a past day ignores the days after it
+        season = pd.concat([old[old.issue_date < pd.Timestamp(issue)], day])
     print(R.zone_summary(day).to_string(index=False))
     try:
-        # every reading calculated later this season (the season table counts those of the days
-        # the job ran); the chart draws the last two weeks of them
-        later = R.backfilled(season)
-        since = pd.Timestamp(season.issue_date.max()) - pd.Timedelta(days=notify.RECENT_DAYS)
-        history = None if later is None else later[later.issue_date > since]
+        # every reading calculated later this season: the season table and the chart both
+        # cover the season from 1 October
+        later = history = R.backfilled(season)
     except Exception as err:  # noqa: BLE001 - the earlier days must not stop the email
         print(f"WARNING: backfilled days not read ({type(err).__name__}); email without them")
         later = history = None
