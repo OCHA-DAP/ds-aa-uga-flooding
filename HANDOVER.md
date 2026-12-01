@@ -9,6 +9,9 @@ private configs on the dev blob (read at run time, never downloaded) and on the 
 The funding window is **1 October to 31 December 2026**, which opens now, and **nothing is
 monitored yet** (step 4).
 
+*Update, 30 November 2026: a daily monitor has run since 25 November; see `monitoring/README.md`.
+The rest of this file is as handed over on 30 September.*
+
 ## 1. Where it stands
 
 Four zones, each an independent all-in trigger (`src/constants.py`; rationale on `/coverage/`).
@@ -134,7 +137,7 @@ season (never more often than 1-in-3), then raised while every big catch survive
 
 ### Step 4 — Set up monitoring
 
-Nothing runs operationally yet. What each trigger needs:
+*Done since 25 November 2026: `monitoring/README.md`.* As planned on 30 September: nothing runs operationally yet. What each trigger needs:
 
 | zone | indicator | live source | cadence / latency | gap to close |
 |---|---|---|---|---|

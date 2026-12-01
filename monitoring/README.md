@@ -47,7 +47,8 @@ is stored only with every trigger evaluated, and a filled trigger only with ever
 evaluated; if a product is missing from the archive for good, that gap stays in the chart.
 
 `daily.py` flags: `DRY_RUN` (default true: render to `monitoring/out/`, send and write nothing),
-`TEST_EMAIL` (default true: list 103, `[TEST]` subject), `LISTMONK_LIST_ID` (live list, required
+`TEST_EMAIL` (default true: `[TEST]` subject, to `LISTMONK_TEST_LIST_ID`, default 103; the prod job
+uses 150), `LISTMONK_LIST_ID` (live list, required
 when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45).
 
 ## Blob (dev, `ds-aa-uga-flooding/`)
@@ -63,5 +64,16 @@ when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45).
 
 ## Databricks
 
-`databricks.yml` defines `uga_flood_monitoring` (10:00 UTC, Oct to Dec, waits for GloFAS until
-15:45 UTC). Defaults are safe: `dry_run` true, `test_email` true. No live list exists yet.
+`databricks.yml` defines `uga_flood_monitoring` (10:00 UTC, Oct to Dec). It waits for the day's
+data until 15:45 UTC, and for a GloFAS request EWDS has already accepted until 17:30 UTC
+(`glofas_deadline_utc`), so the email can arrive as late as about 17:30 UTC. Defaults are safe:
+`dry_run` true, `test_email` true. Only the prod target sends live, to Listmonk list 148
+"Uganda Monitoring". A dev deploy with its defaults cannot; a manual run with overridden
+parameters can, so check the parameters before "Run now".
+
+Before re-running a failed live run, look in Listmonk for a campaign named `uga-floods-{issue}`
+(a test send is `[test] uga-floods-{issue}`). If it is running or finished, treat the email as
+sent and do not re-run live; Listmonk's own sent count is not reliable either way. A re-run with
+`test_email=true` sends `[TEST]` to list 150 only. Set `monitoring_date` to the failed issue day,
+since it defaults to the day the run starts. Only one run goes at a time (`max_concurrent_runs:
+1`), so a manual run still going at 10:00 UTC holds up that day's scheduled run.

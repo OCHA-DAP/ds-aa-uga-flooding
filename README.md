@@ -36,8 +36,8 @@ In one line per zone (October–December window, backtest 2000–2024):
 | Karamoja | CHIRPS-GEFS 5-day forecast per district, 1-in-5.2 | to finalise |
 | Adjumani / Albert Nile | Lake Kyoga rise OR district rain forecast (draft) | to finalise; lake leg alone recommended |
 
-Nothing is monitored yet, and the rain thresholds were calibrated on CHIRPS-GEFS v2, which CHC
-discontinued on 1 July 2026 (CHIRPS3-GEFS replaces it).
+A daily monitor has run since 25 November 2026 (`monitoring/README.md`). The rain thresholds were
+calibrated on CHIRPS-GEFS v2, which CHC discontinued on 1 July 2026 (CHIRPS3-GEFS replaces it).
 
 ## Rebuilding everything
 
