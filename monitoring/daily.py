@@ -35,7 +35,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from monitoring import backfill, notify
+from monitoring import backfill, feeds, notify
 from monitoring import run as R
 
 RETRY_MINUTES = 15
@@ -154,12 +154,12 @@ def main() -> None:
             backfill.fill_recent_gaps(season, inp)
         except Exception as err:  # noqa: BLE001 - the email is out; a gap stays a gap
             print(f"WARNING: earlier gaps not filled ({type(err).__name__}: {str(err)[:120]})")
-    if retired := R.glofas_v4_retired():
+    if R.glofas_v4_gone():
         # the email has gone out with the GloFAS triggers not evaluated; fail so the job's
         # failure mail reaches whoever must refit the GloFAS thresholds
         raise SystemExit(
-            f"GloFAS operational is no longer v4 (EWDS legacy: {retired}): Teso and the Elgon "
-            "GloFAS trigger were not evaluated. Refit their thresholds on the new version."
+            f"EWDS no longer serves GloFAS {feeds.GLOFAS_VERSION}: Teso and the Elgon GloFAS "
+            "trigger were not evaluated. Refit their thresholds on a version EWDS serves."
         )
 
 

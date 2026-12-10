@@ -751,45 +751,68 @@ def quiet_feeds(monkeypatch):
     )
 
 
-def test_a_retired_v4_skips_glofas_and_is_not_waited_for(monkeypatch, quiet_feeds):
-    monkeypatch.setattr(R, "_V4_LEGACY", None)
-    monkeypatch.setattr(feeds, "glofas_legacy_versions", lambda: ["version_3_1", "version_4_5"])
+def test_a_v4_no_longer_served_skips_glofas_and_is_not_waited_for(monkeypatch, quiet_feeds):
+    monkeypatch.setattr(R, "_VERSIONS", None)
+    monkeypatch.setattr(feeds, "glofas_versions", lambda: {"version_5_0": "Operational"})
     monkeypatch.setattr(R, "glofas_issue", lambda issue: pytest.fail("GloFAS requested"))
     day = R.evaluate_issue(ISSUE.date(), fake_inputs(), live=True)
     g = day[day.source == "GloFAS version"]
     assert set(g.zone) == {"teso_kyoga", "elgon"} and g.met.isna().all()
-    assert "version_4_5" in g.detail.iloc[0]
+    assert "no longer serves GloFAS v4.0" in g.detail.iloc[0]
     assert daily.waiting_for(day) == set()  # nothing to wait for: the email goes out
+    assert "no longer serves" in R.glofas_version_status()
+
+
+def test_v4_as_a_legacy_version_is_still_requested(monkeypatch):
+    # the EWDS form of 10 Dec 2026: v5.0 operational, v4.0 legacy
+    monkeypatch.setattr(R, "_VERSIONS", None)
+    monkeypatch.setattr(
+        feeds,
+        "glofas_versions",
+        lambda: {"version_5_0": "Operational", "version_4_0": "Legacy versions"},
+    )
+    assert R.glofas_v4_gone() is False
+    assert R.glofas_version_status() == (
+        "GloFAS forecasts: v4.0, still served by EWDS alongside v5.0 (checked today)"
+    )
 
 
 def test_a_failed_version_check_is_not_a_version_change(monkeypatch):
-    monkeypatch.setattr(R, "_V4_LEGACY", None)
+    monkeypatch.setattr(R, "_VERSIONS", None)
 
     def down():
         raise ConnectionError("catalogue down")
 
-    monkeypatch.setattr(feeds, "glofas_legacy_versions", down)
-    assert R.glofas_v4_retired() == []
+    monkeypatch.setattr(feeds, "glofas_versions", down)
+    assert R.glofas_v4_gone() is False
     assert "NOT checked" in R.glofas_version_status()
-    # not cached: the next call checks again and sees the switch
-    monkeypatch.setattr(feeds, "glofas_legacy_versions", lambda: ["version_3_1", "version_4_0"])
-    assert R.glofas_v4_retired() == ["version_4_0"]
+    # not cached: the next call checks again and sees the change
+    monkeypatch.setattr(feeds, "glofas_versions", lambda: {"version_5_0": "Operational"})
+    assert R.glofas_v4_gone() is True
 
 
-def test_a_form_without_the_known_legacy_versions_is_a_failed_check(monkeypatch):
-    monkeypatch.setattr(R, "_V4_LEGACY", None)
-    monkeypatch.setattr(feeds, "glofas_legacy_versions", list)
-    assert R.glofas_v4_retired() == [] and R._V4_LEGACY is None
+def test_a_form_without_versions_is_a_failed_check(monkeypatch):
+    monkeypatch.setattr(R, "_VERSIONS", None)
+    monkeypatch.setattr(feeds, "glofas_versions", dict)
+    assert R.glofas_v4_gone() is False and R._VERSIONS is None
 
 
-def test_no_glofas_download_once_v4_is_retired_replays_included(monkeypatch):
+def test_no_glofas_download_once_v4_is_gone_replays_included(monkeypatch):
     monkeypatch.setattr(R, "_cached", lambda issue: None)
     monkeypatch.delenv("GLOFAS_OFFLINE", raising=False)
-    monkeypatch.setattr(R, "_V4_LEGACY", ["version_4_5"])
+    monkeypatch.setattr(R, "_VERSIONS", {"version_5_0": "Operational"})
     monkeypatch.setattr(R, "glofas_deadline", lambda issue: datetime.now(UTC) + timedelta(hours=1))
     monkeypatch.setattr(feeds, "download_glofas", lambda *a, **k: pytest.fail("downloaded"))
     with pytest.raises(RuntimeError):
         R.glofas_issue(ISSUE.date())
+
+
+def test_the_glofas_request_names_v4_on_the_new_form():
+    req = feeds.glofas_request(ISSUE.date())
+    assert req["system_version"] == ["version_4_0"]
+    assert req["variable"] == ["average_river_discharge_in_the_last_24_hours"]
+    assert req["forcing"] == ["ecmwf_ifs"] and req["timespan"] == ["time_mean"]
+    assert "hydrological_model" not in req
 
 
 def test_email_escapes_text():
@@ -1104,7 +1127,7 @@ def daily_run(monkeypatch):
     monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live, **kw: day)
     monkeypatch.setattr(R, "blob_exists", lambda blob: False)
     monkeypatch.setattr(R, "glofas_version_status", lambda: "checked")
-    monkeypatch.setattr(R, "glofas_v4_retired", list)
+    monkeypatch.setattr(R, "glofas_v4_gone", lambda: False)
     monkeypatch.setattr(
         notify, "send", lambda d, s, **kw: sent.update(kw, season=s) or {"sent": False}
     )
@@ -1695,7 +1718,7 @@ def test_daily_fills_earlier_gaps_after_the_email_never_in_a_dry_run(monkeypatch
 def test_glofas_issue_keeps_to_a_given_deadline(monkeypatch):
     monkeypatch.setattr(R, "_cached", lambda issue: None)
     monkeypatch.delenv("GLOFAS_OFFLINE", raising=False)
-    monkeypatch.setattr(R, "glofas_v4_retired", list)
+    monkeypatch.setattr(R, "glofas_v4_gone", lambda: False)
     old = (datetime.now(UTC) - timedelta(days=3)).date()
     monkeypatch.setattr(
         feeds, "download_glofas", lambda *a, **k: pytest.fail("submitted after the deadline")
