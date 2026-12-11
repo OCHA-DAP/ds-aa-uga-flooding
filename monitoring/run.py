@@ -175,14 +175,22 @@ def glofas_v4_gone() -> bool:
     return versions is not None and feeds.GLOFAS_VERSION not in versions
 
 
-def glofas_version_status() -> str:
-    """One line for the email: what the version check found."""
+def glofas_version_status(issue: date | None = None) -> str:
+    """One line for the email: what the version check found, and, on a day EWDS served another
+    version for the v4.0 request (`issue` in _NOT_V4), that, so the line matches the GloFAS rows."""
     v4 = _label(feeds.GLOFAS_VERSION)
     versions = glofas_versions()
     if versions is None:
         return f"GloFAS forecasts requested as {v4}; the EWDS version list was NOT checked today"
     if feeds.GLOFAS_VERSION not in versions:
         return f"EWDS no longer serves GloFAS {v4}, the version of the GloFAS thresholds"
+    if issue in _NOT_V4:
+        to = v4_archived_to()
+        listed = f"lists {v4} forecasts to {to:%d %b}" if to else f"still lists {v4}"
+        return (
+            f"GloFAS forecasts requested as {v4}: the EWDS form {listed}, and for the "
+            f"{issue:%d %b} issue EWDS served v5.0, which the triggers do not read (checked today)"
+        )
 
     def num(v: str) -> tuple[int, ...]:  # version_10_0 after version_4_0
         return tuple(int(x) for x in v.removeprefix("version_").split("_") if x.isdigit())
@@ -200,21 +208,46 @@ class NotV4(RuntimeError):
 
 
 _NOT_V4: dict[date, str] = {}  # issues EWDS served as v5 under the v4.0 name, this process
+# v4.0 counts as being archived day by day when the form lists it to within this many days of
+# the issue (the form lags what EWDS serves); then a v5 delivery means "not yet", asked again
+V4_ARCHIVE_LAG = timedelta(days=2)
+
+
+def v4_archived_to() -> date | None:
+    """The last issue the EWDS form lists for v4.0 (feeds.glofas_last_issue); None if the
+    catalogue could not be read."""
+    try:
+        return feeds.glofas_last_issue(feeds.GLOFAS_VERSION)
+    except Exception as err:  # noqa: BLE001 - treated as v4.0 behind: today is not waited for
+        print(f"WARNING: v4.0 archive dates not read ({type(err).__name__}: {str(err)[:120]})")
+        return None
 
 
 def check_v4(issue: date, path: Path) -> None:
     """Raise NotV4 unless the zip EWDS delivered for the v4.0 request holds v4.0. For an issue
     EWDS has not archived as v4.0 it serves the v5.0 forecast under the v4.0 name (9 and 10 Dec
     2026), but the files say which: data_version-4.0_*.nc or data_version-5.0_*.nc on the form
-    of 10 Dec 2026. No version in the names is not shown to be v4.0. An issue served as another
-    version is remembered for the process: not asked for again today."""
+    of 10 Dec 2026. No version in the names is not shown to be v4.0.
+
+    An issue served as another version: if the form lists v4.0 to within V4_ARCHIVE_LAG of the
+    issue, v4.0 is being archived day by day and this issue may arrive later today, so it is
+    asked for again (daily.py keeps waiting, each time with a new area, so EWDS cannot serve
+    the v5 product back). Otherwise v4.0 is behind (after 8 Dec 2026, from 10 Dec) and the issue
+    is remembered for the process: not asked for again today, and the email does not wait."""
     found = feeds.glofas_file_versions(path)
     if found == {"4.0"}:
         return
     if found:
+        served = f"EWDS served GloFAS v{', v'.join(sorted(found))} for the v4.0 request"
+        to = v4_archived_to()
+        if to is not None and to >= issue - V4_ARCHIVE_LAG:
+            raise NotV4(
+                f"GloFAS {issue:%d %b}: {served} (v4.0 for this issue not on EWDS yet; "
+                f"listed to {to:%d %b}); the GloFAS thresholds are v4"
+            )
         _NOT_V4[issue] = (
-            f"GloFAS {issue:%d %b}: EWDS served GloFAS v{', v'.join(sorted(found))} for the v4.0 "
-            "request (v4.0 for this issue not on EWDS yet); the GloFAS thresholds are v4"
+            f"GloFAS {issue:%d %b}: {served} (v4.0 for this issue not on EWDS yet); "
+            "the GloFAS thresholds are v4"
         )
         raise NotV4(_NOT_V4[issue])
     raise NotV4(f"GloFAS {issue:%d %b}: the files EWDS delivered do not say v4.0")

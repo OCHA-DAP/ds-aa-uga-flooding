@@ -12,8 +12,9 @@ stays as it is. The email's chart and season table count them with the record (n
 both cover the season since 1 October; the email does not say which readings were calculated later.
 
 The daily job fills its own gaps (fill_recent_gaps): after the day's email, it tries once per
-earlier issue day of the last two weeks that still has a trigger not evaluated, so the next day's
-chart has them.
+earlier issue day of the season that still has a trigger not evaluated, so the next day's chart
+has them. GloFAS is not asked for an issue later than the last one the EWDS form lists for v4.0:
+EWDS would serve v5 for it (run.check_v4), which is not used.
 
 One issue day per process: for a past issue the GloFAS wait runs from the process start
 (run.PAST_ISSUE_WAIT, 3 h), so a long loop in one process would run out of time on its later days
@@ -124,12 +125,12 @@ def fill_gaps(
 
 
 def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> list[date]:
-    """For the daily job, after its email: one try per earlier issue day of the last two weeks
-    (notify.RECENT_DAYS) whose record (`season`) has a trigger not evaluated and not yet filled,
-    newest first. Once a GloFAS fill uses its whole FILL_WAIT (EWDS stalled), no more
-    GloFAS this run. Never raises; returns the days it filled."""
-    from monitoring import notify
-
+    """For the daily job, after its email: one try per earlier issue day of the season whose
+    record (`season`) has a trigger not evaluated and not yet filled, newest first. GloFAS is
+    asked for only up to the last issue the EWDS form lists for v4.0 (run.v4_archived_to; every
+    day if the form cannot be read): a later issue would be served as v5 and discarded, a
+    request wasted on the shared queue. Once a GloFAS fill uses its whole FILL_WAIT (EWDS
+    stalled), no more GloFAS this run. Never raises; returns the days it filled."""
     today = today or datetime.now(UTC).date()
     stop = R._STARTED + JOB_BUDGET
     try:
@@ -139,9 +140,12 @@ def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> li
         print(f"backfill: stored fills not read ({type(err).__name__}); trying every gap")
         held = None
     d = pd.Series(pd.to_datetime(season.loc[season.met.isna(), "issue_date"].unique()))
-    d = d[notify.recent(d, today + timedelta(days=1)) & (d < pd.Timestamp(today))]
+    d = d[d < pd.Timestamp(today)]
     days = sorted((t.date() for t in d), reverse=True)
     done, skip = [], set()
+    v4_to = R.v4_archived_to() if days else None
+    if v4_to is not None and days[0] > v4_to:
+        print(f"backfill: EWDS lists GloFAS v4.0 to {v4_to}; no GloFAS asked for after it")
     for issue in days:
         if datetime.now(UTC) >= stop:
             print(f"backfill: out of time; {issue} and earlier left for the next run")
@@ -152,10 +156,11 @@ def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> li
             mine = held[held.issue_date == pd.Timestamp(issue)]
             filled = set(map(tuple, complete(mine)[KEY].drop_duplicates().to_numpy()))
         t0 = datetime.now(UTC)
+        day_skip = skip | ({"glofas"} if v4_to is not None and issue > v4_to else set())
         try:
-            glofas = "glofas" in {R.part_of(*k, inp) for k in todo(record, inp, filled, skip)}
+            glofas = "glofas" in {R.part_of(*k, inp) for k in todo(record, inp, filled, day_skip)}
             got = fill_gaps(
-                issue, inp, record, filled, deadline=min(t0 + FILL_WAIT, stop), skip=skip
+                issue, inp, record, filled, deadline=min(t0 + FILL_WAIT, stop), skip=day_skip
             )
         except Exception as err:  # noqa: BLE001 - the day stays a gap; the next run tries again
             print(f"backfill {issue}: failed ({type(err).__name__}: {str(err)[:120]})")

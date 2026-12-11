@@ -15,9 +15,11 @@ operational version and v4.0 a legacy one (EWDS: v4.0 is produced for 10 months 
 release). For an issue EWDS has not archived as v4.0 yet (after 8 Dec 2026 on 11 Dec), a v4.0
 request is still served, with the v5.0 forecast. The delivered files say which
 (`data_version-4.0_*.nc` or `data_version-5.0_*.nc`), so each issue is checked (`run.check_v4`)
-and kept only if it is v4.0; otherwise Teso and the Elgon GloFAS trigger are reported not
-evaluated (the email does not wait for them), and an issue served as v5 is not asked for again
-that day. Earlier days are asked for again by the daily gap fill until EWDS adds them. Once v4.0
+and kept only if it is v4.0. An issue served as v5 is asked for again through the day (the
+email waits, to `WAIT_UNTIL_UTC`) while the EWDS form lists v4.0 to within two days of it
+(`run.V4_ARCHIVE_LAG`: v4.0 being archived day by day); while v4.0 is further behind, or the
+form cannot be read, Teso and the Elgon GloFAS trigger are reported not evaluated, the email does
+not wait for them, and the issue is not asked for again that day. Earlier days are asked for again by the daily gap fill until EWDS adds them. Once v4.0
 leaves the form, both GloFAS triggers are reported not evaluated, the email still goes out, and
 the job then fails so its failure mail goes out. Refit the GloFAS thresholds on a version EWDS
 serves before relying on them again.
@@ -52,8 +54,9 @@ uv run python monitoring/backfill.py 2026-11-17             # a day not run, or 
 triggers it could not evaluate (one day per process; it refuses today or later, and a day the job
 evaluated in full). The readings the job made on the day are never replaced, and only the
 sources of the missing triggers are read again. The scheduled run does the second part itself:
-after its email (not in a dry run or a re-run of a past day) it gives each earlier issue day of the last two weeks
-with a trigger not evaluated one more try, newest first, so the next
+after its email (not in a dry run or a re-run of a past day) it gives each earlier issue day of the season
+with a trigger not evaluated one more try, newest first (GloFAS only up to the last issue the
+EWDS form lists for v4.0), so the next
 day's chart has it (most often GloFAS, when EWDS delivered the issue late or with members
 missing). Each GloFAS request waits 20 minutes at most; once one uses the whole wait, the run asks
 EWDS for no more. No day is started later than 7 hours after the job's start. The email's chart and season table both cover the season

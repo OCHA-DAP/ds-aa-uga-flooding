@@ -310,6 +310,36 @@ GLOFAS_VERSION = "version_4_0"
 GLOFAS_V5 = "version_5_0"
 
 
+GLOFAS_CONSTRAINTS = (
+    "https://ewds.climate.copernicus.eu/api/catalogue/v1/collections/cems-glofas-forecast/"
+    "constraints.json"
+)
+
+
+def glofas_last_issue(version: str = GLOFAS_VERSION) -> date | None:
+    """The last issue the EWDS request form lists for `version` (public catalogue, no login):
+    each constraint entry allows every year x month x day it names. On 11 Dec 2026, 8 Dec for
+    version_4_0 and 9 Dec for version_5_0; the form lags what EWDS serves by a day or more.
+    None if no entry names the version."""
+    import requests
+
+    r = requests.get(GLOFAS_CONSTRAINTS, timeout=60, headers={"User-Agent": "python-client"})
+    r.raise_for_status()
+    last = None
+    for e in r.json():
+        if version not in e.get("system_version", []):
+            continue
+        for y in e.get("year", []):
+            for m in e.get("month", []):
+                for d in e.get("day", []):
+                    try:
+                        t = date(int(y), int(m), int(d))
+                    except ValueError:  # 31 Nov
+                        continue
+                    last = t if last is None or t > last else last
+    return last
+
+
 def glofas_file_versions(path: Path) -> set[str]:
     """The GloFAS versions a delivered zip names: {"4.0"} for data_version-4.0_control.nc and
     data_version-4.0_perturbed.nc (the form of 10 Dec 2026); empty if no name carries one."""
