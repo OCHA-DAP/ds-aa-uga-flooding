@@ -13,7 +13,17 @@ on the dev blob so the daily job reads small files only.
                           outputs/triggers_v3/thresholds.csv. Kept off the public repo with the
                           rest of the draft-trigger numbers.
 
-Run:  uv run python monitoring/static.py
+For the GloFAS v5 information section of the email (monitoring/run.evaluate_v5), not read by a
+trigger:
+  teso_units_v5.parquet      as teso_units, on ECMWF's GloFAS v5 5-year return-level map
+                             (flood_threshold_glofas_v5_rl_5.0.nc, 20 MB, CEMS "Auxiliary Data"
+                             page: "can be used for forecasts produced from 2026-12-10 onwards").
+  elgon_t2_cells_v5.parquet  as elgon_t2_cells, with the cell levels refitted on the GloFAS v5
+                             reanalysis (data/glofas/raw/reanalysis_teso_v5, cems-glofas-historical
+                             version_5_0), same years and return period.
+
+Run:  uv run python monitoring/static.py        (v4 inputs)
+      uv run python monitoring/static.py v5     (v5 inputs)
 """
 
 from __future__ import annotations
@@ -41,6 +51,8 @@ STATIC = f"{PROJECT_PREFIX}/monitoring/static"
 PRIVATE_STATIC = f"{PROJECT_PREFIX}/private/monitoring"
 CONFIG = f"{PROJECT_PREFIX}/monitoring/config"
 RL5 = ROOT / "data" / "glofas" / "thresholds" / "flood_threshold_glofas_v4_rl_5.0.nc"
+RL5_V5 = ROOT / "data" / "glofas" / "thresholds" / "flood_threshold_glofas_v5_rl_5.0.nc"
+REANALYSIS_V5 = ROOT / "data" / "glofas" / "raw" / "reanalysis_teso_v5"
 CELL = 0.05
 
 
@@ -52,11 +64,11 @@ def forecast_grid() -> tuple[np.ndarray, np.ndarray]:
     return lat, lon
 
 
-def teso_units(lat: np.ndarray, lon: np.ndarray) -> pd.DataFrame:
+def teso_units(lat: np.ndarray, lon: np.ndarray, rl5: Path = RL5) -> pd.DataFrame:
     tr = from_origin(lon[0] - CELL / 2, lat[0] + CELL / 2, CELL, CELL)
     shape = (len(lat), len(lon))
     teso = set(ZONES["teso_kyoga"].all_districts)
-    rl = xr.open_dataset(RL5)["rl_5.0"].sel(lat=lat, lon=lon, method="nearest", tolerance=1e-3)
+    rl = xr.open_dataset(rl5)["rl_5.0"].sel(lat=lat, lon=lon, method="nearest", tolerance=1e-3)
     rl = rl.values.astype("float64")
     rows = []
     for level in (2, 3, 4):
@@ -85,7 +97,9 @@ def teso_units(lat: np.ndarray, lon: np.ndarray) -> pd.DataFrame:
     return u[np.isfinite(u.threshold)].reset_index(drop=True)
 
 
-def elgon_t2_cells() -> pd.DataFrame:
+def elgon_t2_cells(reanalysis: Path | None = None) -> pd.DataFrame:
+    """reanalysis: the GloFAS reanalysis folder the cell levels are fitted on (default the v4 one
+    the trigger was built on, analysis/elgon_exposure_trigger.REANALYSIS)."""
     import analysis.elgon_exposure_trigger as ex
     import analysis.existing_triggers as et
     from src.zones import load_adm2
@@ -97,7 +111,7 @@ def elgon_t2_cells() -> pd.DataFrame:
     adm = adm[adm.ADM2_EN.isin(districts)].reset_index(drop=True)
     x0, y0, x1, y1 = adm.total_bounds
     cells = ex.cell_households(adm, (x0 - 0.05, y0 - 0.05, x1 + 0.05, y1 + 0.05), hazard_rp)
-    q = xr.open_mfdataset(sorted(ex.REANALYSIS.glob("*.nc")), combine="by_coords")
+    q = xr.open_mfdataset(sorted((reanalysis or ex.REANALYSIS).glob("*.nc")), combine="by_coords")
     var = next(v for v in q.data_vars if "dis" in v)
     pts = cells[["lat", "lon"]].drop_duplicates().reset_index(drop=True)
     s = (
@@ -144,5 +158,25 @@ def main() -> None:
     print(f"wrote {len(thr)} thresholds -> {CONFIG}/thresholds.csv")
 
 
+def main_v5() -> None:
+    """The v5 inputs, checked against the v4 ones (same areas and cells, only the levels differ).
+    Prints ratios only: the Elgon levels and households are the partner's."""
+    lat, lon = forecast_grid()
+    v4 = stratus.load_parquet_from_blob(f"{STATIC}/teso_units.parquet", stage="dev")
+    u = teso_units(lat, lon, RL5_V5)
+    assert list(u.pcode) == list(v4.pcode), "v5 map: not the same Teso areas as v4"
+    r = u.threshold.values / v4.threshold.values
+    print(f"Teso: {len(u)} areas; v5 / v4 5-year flow median {np.median(r):.2f}")
+    upload(u, f"{STATIC}/teso_units_v5.parquet")
+
+    c4 = stratus.load_parquet_from_blob(f"{PRIVATE_STATIC}/elgon_t2_cells.parquet", stage="dev")
+    c = elgon_t2_cells(REANALYSIS_V5)
+    k = ["district", "lat", "lon"]
+    j = c4.set_index(k).level.to_frame("v4").join(c.set_index(k).level.rename("v5"), how="outer")
+    assert j.notna().all().all(), "v5 reanalysis: not the same Elgon cells as v4"
+    print(f"Elgon: {len(c)} rows; v5 / v4 cell level median {(j.v5 / j.v4).median():.2f}")
+    upload(c, f"{PRIVATE_STATIC}/elgon_t2_cells_v5.parquet")
+
+
 if __name__ == "__main__":
-    main()
+    main_v5() if sys.argv[1:] == ["v5"] else main()

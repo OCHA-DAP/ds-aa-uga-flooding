@@ -25,6 +25,8 @@ One reader per operational source, each returning a small table for one issue da
                  still offers, so the day v4.0 goes the email says so. For an issue EWDS has
                  not archived as v4.0, it serves the v5.0 forecast under the v4.0 name
                  (checked 11 Dec 2026); the files' names say which (run.check_v4).
+                 The v5.0 forecast (GLOFAS_V5) is requested separately, for the restricted
+                 page only: never read by a trigger.
 """
 
 from __future__ import annotations
@@ -304,6 +306,8 @@ GLOFAS_LEAD_HOURS = list(range(24, 145, 24))  # Teso reads to 144 h, Elgon to 12
 # request ("operational", hydrological_model, the old variable name) fails with
 # MultiAdaptorNoDataError on that form, even for issues v4.0 has (checked 10 Dec 2026).
 GLOFAS_VERSION = "version_4_0"
+# Requested as well, for information only (monitoring/run.evaluate_v5): never read by a trigger.
+GLOFAS_V5 = "version_5_0"
 
 
 def glofas_file_versions(path: Path) -> set[str]:
@@ -315,7 +319,9 @@ def glofas_file_versions(path: Path) -> set[str]:
         return {m.group(1) for n in z.namelist() if (m := re.search(r"_version-([\d.]+)_", n))}
 
 
-def glofas_request(issue: date, nudge: int = 0, hours: list[int] | None = None) -> dict:
+def glofas_request(
+    issue: date, nudge: int = 0, hours: list[int] | None = None, version: str = GLOFAS_VERSION
+) -> dict:
     """`nudge` moves the east edge by 0.001 deg per retry: EWDS caches a partial issue (members
     still being published) and serves it back to identical requests for hours (Somalia,
     12 Oct 2026); a different area forces a fresh product. The grid is unchanged. The keys are
@@ -323,7 +329,7 @@ def glofas_request(issue: date, nudge: int = 0, hours: list[int] | None = None) 
     the same issue asked on the old form the day before."""
     n, w, s, e = GLOFAS_AREA
     return {
-        "system_version": [GLOFAS_VERSION],
+        "system_version": [version],
         "forcing": ["ecmwf_ifs"],
         "product_type": ["control_forecast", "ensemble_perturbed_forecasts"],
         "timespan": ["time_mean"],
@@ -339,7 +345,12 @@ def glofas_request(issue: date, nudge: int = 0, hours: list[int] | None = None) 
 
 
 def download_glofas(
-    issue: date, out: Path, nudge: int = 0, deadline: datetime | None = None, poll: int = 60
+    issue: date,
+    out: Path,
+    nudge: int = 0,
+    deadline: datetime | None = None,
+    poll: int = 60,
+    version: str = GLOFAS_VERSION,
 ) -> Path:
     """One forecast issue to `out` (a zip of netCDFs). Submits, then polls EWDS until it delivers
     or `deadline` (UTC) passes; at the deadline the request is deleted, so it does not hold the
@@ -351,7 +362,7 @@ def download_glofas(
     # Few, short retries: the client's defaults (500 retries, up to 120 s apart) would hold one
     # call through an EWDS outage for hours, past the deadline and the task timeout.
     client = _client(wait_until_complete=False, retry_max=5, sleep_max=30)
-    remote = client.retrieve("cems-glofas-forecast", glofas_request(issue, nudge))
+    remote = client.retrieve("cems-glofas-forecast", glofas_request(issue, nudge, version=version))
     done = False
     try:
         while True:

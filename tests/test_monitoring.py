@@ -777,6 +777,14 @@ def test_v4_as_a_legacy_version_is_still_requested(monkeypatch):
     )
 
 
+def test_a_two_digit_version_counts_as_newer(monkeypatch):
+    monkeypatch.setattr(R, "_VERSIONS", None)
+    monkeypatch.setattr(
+        feeds, "glofas_versions", lambda: {"version_10_0": "Operational", "version_4_0": "Legacy"}
+    )
+    assert "alongside v10.0" in R.glofas_version_status()
+
+
 def test_a_failed_version_check_is_not_a_version_change(monkeypatch):
     monkeypatch.setattr(R, "_VERSIONS", None)
 
@@ -1128,6 +1136,7 @@ def daily_run(monkeypatch):
     monkeypatch.setattr(R, "blob_exists", lambda blob: False)
     monkeypatch.setattr(R, "glofas_version_status", lambda: "checked")
     monkeypatch.setattr(R, "glofas_v4_gone", lambda: False)
+    monkeypatch.setattr(R, "evaluate_v5", lambda issue, inp: None)
     monkeypatch.setattr(
         notify, "send", lambda d, s, **kw: sent.update(kw, season=s) or {"sent": False}
     )
@@ -1875,9 +1884,185 @@ def test_the_version_is_read_from_the_file_names(tmp_path):
         assert feeds.glofas_file_versions(tmp_path / "x.zip") == want
 
 
-def test_a_two_digit_version_counts_as_newer(monkeypatch):
-    monkeypatch.setattr(R, "_VERSIONS", None)
+# --- GloFAS v5, for information ------------------------------------------------------------------
+
+
+def v5_inputs(units=UNITS, cells=CELLS):
+    inp = fake_inputs()
+    inp.v5 = (units, cells)
+    return inp
+
+
+def test_the_v5_request_differs_from_the_v4_one_by_its_version_only():
+    v4 = feeds.glofas_request(ISSUE.date())
+    v5 = feeds.glofas_request(ISSUE.date(), version=feeds.GLOFAS_V5)
+    assert v5.pop("system_version") == ["version_5_0"] and v4.pop("system_version") != v5
+    assert v5 == v4
+
+
+def test_v5_reads_teso_and_t2_on_the_v5_levels(monkeypatch):
+    data = forecast({}).values.copy()
+    data[:40, 2, 1, 1:3] = 8.0  # 40 of 51 members at 8: under the v4 levels (10), over the v5 (5)
+    q = forecast({}).copy(data=data)
+    monkeypatch.setattr(R, "glofas_v5_issue", lambda issue, deadline: q)
+    low = UNITS.assign(threshold=5.0)
+    v5 = R.evaluate_v5(ISSUE.date(), v5_inputs(low, CELLS.assign(level=5.0)))
+    teso, t2 = v5[v5.zone == "teso_kyoga"], v5[v5.zone == "elgon"]
+    assert teso.met.any() and set(teso.trigger) == {"IFRC/URCS EAP (GloFAS v5)"}
+    assert t2.met.any() and t2.trigger.iloc[0].endswith(" on GloFAS v5")
+    assert v5.source.str.startswith("GloFAS v5 forecast").all()
+    v4 = R.evaluate_v5(ISSUE.date(), v5_inputs())  # the same forecast on the v4 levels
+    assert not v4.met.any()
+
+
+def test_v5_without_its_levels_makes_no_request(monkeypatch):
+    inp = fake_inputs()
+
+    class NoLevels:
+        @property
+        def v5(self):
+            raise FileNotFoundError("teso_units_v5.parquet")
+
+        def __getattr__(self, name):
+            return getattr(inp, name)
+
+    monkeypatch.setattr(R, "glofas_v5_issue", lambda *a: pytest.fail("requested"))
+    v5 = R.evaluate_v5(ISSUE.date(), NoLevels())
+    assert v5.met.isna().all() and set(v5.zone) == {"teso_kyoga", "elgon"}
+    assert "GloFAS v5 levels failed" in v5.detail.iloc[0]
+
+
+def test_v5_missing_or_partial_issue_is_not_evaluated(monkeypatch):
+    monkeypatch.setattr(R, "glofas_v5_issue", lambda issue, deadline: None)
+    v5 = R.evaluate_v5(ISSUE.date(), v5_inputs())
+    assert v5.met.isna().all() and v5.detail.eq("GloFAS v5 issue not available").all()
+    part = forecast({}).copy()
+    part[10:] = np.nan
+    monkeypatch.setattr(R, "glofas_v5_issue", lambda issue, deadline: part)
+    v5 = R.evaluate_v5(ISSUE.date(), v5_inputs())
+    assert v5.met.isna().all() and "incomplete (10 of 51" in v5.detail.iloc[0]
+
+
+def test_v5_waits_until_its_deadline_and_keeps_its_own_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(R, "GLOFAS_CACHE_V5", tmp_path / "v5")
+    monkeypatch.setenv("GLOFAS_OFFLINE", "true")
+    monkeypatch.setattr(feeds, "download_glofas", lambda *a, **k: pytest.fail("offline"))
+    assert R.glofas_v5_issue(ISSUE.date(), datetime.now(UTC) + timedelta(minutes=5)) is None
+    monkeypatch.delenv("GLOFAS_OFFLINE")
+    asked = []
+
+    def submit(issue, path, deadline, version, nudge=0):
+        asked.append((version, deadline, nudge))
+        raise ConnectionError("not published")
+
+    monkeypatch.setattr(feeds, "download_glofas", submit)
+    monkeypatch.setattr(R, "_NUDGE_V5", {})
+    by = datetime.now(UTC) + timedelta(minutes=20)
+    assert R.glofas_v5_issue(ISSUE.date(), by) is None and asked == [("version_5_0", by, 0)]
+    with pytest.raises(TimeoutError):
+        R.glofas_v5_issue(ISSUE.date(), datetime.now(UTC) - timedelta(minutes=1))
+    assert len(asked) == 1  # nothing submitted after the deadline
+    # the v4 cache never reads a v5 file: another folder, another name
+    assert R.GLOFAS_CACHE_V5.parent != R.GLOFAS_CACHE and not Path(
+        "glofas5_fc_2026-11-19.zip"
+    ).match("glofas_fc*.zip")
+
+
+def test_a_v5_issue_asked_again_gets_a_new_area(monkeypatch, tmp_path):
+    # EWDS serves a cached partial product back to an identical request, as for v4
+    monkeypatch.setattr(R, "GLOFAS_CACHE_V5", tmp_path)
+    monkeypatch.setattr(R, "_NUDGE_V5", {})
+    nudges = []
+
+    def submit(issue, path, nudge, **k):
+        nudges.append(nudge)
+        raise ConnectionError("not published")
+
+    monkeypatch.setattr(feeds, "download_glofas", submit)
+    for _ in range(2):
+        R.glofas_v5_issue(ISSUE.date(), datetime.now(UTC) + timedelta(minutes=5))
+    assert nudges == [0, 1]
+
+
+def test_a_partial_v5_issue_is_not_kept(monkeypatch, tmp_path):
+    monkeypatch.setattr(R, "GLOFAS_CACHE_V5", tmp_path)
+    part = forecast({}).copy()
+    part[10:] = np.nan
     monkeypatch.setattr(
-        feeds, "glofas_versions", lambda: {"version_10_0": "Operational", "version_4_0": "Legacy"}
+        feeds, "download_glofas", lambda issue, path, **k: glofas_zip(path, V5_NAMES)
     )
-    assert "alongside v10.0" in R.glofas_version_status()
+    monkeypatch.setattr(feeds, "open_glofas", lambda path: part.expand_dims(issue=[ISSUE]))
+    monkeypatch.setattr(R, "on_grid", lambda da: da)
+    q = R.glofas_v5_issue(ISSUE.date(), datetime.now(UTC) + timedelta(minutes=5))
+    assert ev.members_present(q) == 10 and list(tmp_path.iterdir()) == []
+
+
+def test_a_v5_request_whose_files_do_not_say_v5_is_not_used(monkeypatch, tmp_path):
+    monkeypatch.setattr(R, "GLOFAS_CACHE_V5", tmp_path)
+    monkeypatch.setattr(R, "_NUDGE_V5", {})
+    monkeypatch.setattr(
+        feeds, "download_glofas", lambda issue, path, **k: glofas_zip(path, V4_NAMES)
+    )
+    monkeypatch.setattr(feeds, "open_glofas", lambda path: pytest.fail("opened"))
+    assert R.glofas_v5_issue(ISSUE.date(), datetime.now(UTC) + timedelta(minutes=5)) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def v5_rows(met: bool) -> pd.DataFrame:
+    d = day_table({"teso_kyoga": [met], "elgon": [met]})
+    return d.assign(trigger=["IFRC/URCS EAP (GloFAS v5)", "T2 on GloFAS v5"], source="GloFAS v5")
+
+
+def test_v5_is_never_in_the_email(daily_run):
+    daily.main()
+    assert "v5" not in daily_run  # notify.send gets no v5 rows
+    assert "v5" not in notify.render.__code__.co_varnames
+
+
+def test_v5_is_stored_after_the_email_and_never_fails_the_run(monkeypatch, daily_run):
+    monkeypatch.setattr(R, "backfilled", lambda season, days=None: None)
+    order = []
+    monkeypatch.setattr(notify, "send", lambda d, s, **kw: order.append("email") or {"sent": False})
+    monkeypatch.setattr(daily, "store_v5", lambda issue, inp: order.append("v5"))
+    daily.main()  # a dry run stores nothing
+    assert order == ["email"]
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("TEST_EMAIL", "true")
+    monkeypatch.setattr(notify, "check_config", lambda: (False, True))
+    for name in ("write", "append"):
+        monkeypatch.setattr(R, name, lambda *a: None)
+    monkeypatch.setattr(daily, "keep_fuller", lambda d, blob: d)
+    monkeypatch.setattr(daily.backfill, "fill_recent_gaps", lambda season, inp: None)
+    order.clear()
+    daily.main()
+    assert order == ["email", "v5"]
+
+
+def test_store_v5_never_raises(monkeypatch):
+    def broken(issue, inp):
+        raise OSError("EWDS down")
+
+    monkeypatch.setattr(R, "evaluate_v5", broken)
+    monkeypatch.setattr(R, "write_v5", lambda v5: pytest.fail("stored"))
+    daily.store_v5(ISSUE.date(), None)
+
+
+def test_v5_never_waits_past_the_v4_glofas_deadline(monkeypatch):
+    soon = datetime.now(UTC) + timedelta(minutes=5)
+    monkeypatch.setattr(R, "glofas_deadline", lambda issue: soon)
+    assert R.v5_deadline(ISSUE.date()) == soon  # 20 minutes would run past it
+    late = datetime.now(UTC) - timedelta(minutes=1)  # EWDS held the v4 request to its deadline
+    monkeypatch.setattr(R, "glofas_deadline", lambda issue: late)
+    monkeypatch.setattr(feeds, "download_glofas", lambda *a, **k: pytest.fail("requested"))
+    monkeypatch.setattr(R, "GLOFAS_CACHE_V5", Path("no-such-folder"))
+    v5 = R.evaluate_v5(ISSUE.date(), v5_inputs())
+    assert v5.met.isna().all() and "past the GloFAS v5 wait" in v5.detail.iloc[0]
+
+
+def test_a_bad_v5_wait_setting_fails_the_v5_section_only(monkeypatch):
+    monkeypatch.setenv("GLOFAS_V5_WAIT_MINUTES", "20m")
+    with pytest.raises(ValueError):
+        R.v5_deadline(ISSUE.date())  # raised inside evaluate_v5, which daily.store_v5 guards
+    monkeypatch.setenv("GLOFAS_V5_WAIT_MINUTES", "")
+    monkeypatch.setattr(R, "glofas_deadline", lambda issue: datetime.now(UTC) + timedelta(hours=1))
+    assert R.v5_deadline(ISSUE.date()) - datetime.now(UTC) < timedelta(minutes=21)
