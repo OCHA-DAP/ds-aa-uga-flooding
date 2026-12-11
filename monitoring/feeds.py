@@ -18,10 +18,13 @@ One reader per operational source, each returning a small table for one issue da
   openmeteo_72h  GFS and ICON 72-hour rainfall from the Open-Meteo forecast API, averaged over
                  points inside each district, as in pipeline/build_openmeteo_runs_adm2.py.
                  Not used by the triggers since 25 Nov 2026 (kept for the replay page).
-  glofas         GloFAS operational forecast (EWDS cems-glofas-forecast), control + 50
-                 perturbed members, daily steps. EWDS cannot pin a model version and the netCDF
-                 carries none, so glofas_legacy_versions() reads the dataset's request form: the
-                 day v4 appears under Legacy Versions, "operational" is no longer v4.
+  glofas         GloFAS forecast (EWDS cems-glofas-forecast), control + 50 perturbed members,
+                 daily steps, asked for as GLOFAS_VERSION (v4.0) by name: every GloFAS threshold
+                 here was fitted on v4. Since EWDS's form of 10 Dec 2026, v5.0 is the operational
+                 version and v4.0 a legacy one; glofas_versions() reads which versions the form
+                 still offers, so the day v4.0 goes the email says so. For an issue EWDS has
+                 not archived as v4.0, it serves the v5.0 forecast under the v4.0 name
+                 (checked 11 Dec 2026); the files' names say which (run.check_v4).
 """
 
 from __future__ import annotations
@@ -266,11 +269,10 @@ def gefs_c00_72h(issue: date, adm) -> pd.DataFrame | None:
 # --- GloFAS forecast ---------------------------------------------------------------------------
 
 
-def glofas_legacy_versions() -> list[str]:
-    """System versions EWDS lists under "Legacy Versions" for the GloFAS forecast (2.1 and 3.1
-    in Nov 2026). When v4 is retired from the operational slot it appears here, as 3.1 did when
-    v4 went live: from then "operational" is not the version the thresholds were fitted on.
-    Same check as ds-aa-som-floods (src/monitoring/etl.check_glofas_version)."""
+def glofas_versions() -> dict[str, str]:
+    """The system versions the EWDS request form offers for the GloFAS forecast, each with its
+    group label: {"version_5_0": "Operational", "version_4_0": "Legacy versions"} on
+    10 Dec 2026. Empty if the form has no system_version field."""
     from src.datasources.glofas import _client
 
     form = (
@@ -280,10 +282,12 @@ def glofas_legacy_versions() -> list[str]:
     )
     for w in form:
         if w.get("name") == "system_version":
-            for grp in w.get("details", {}).get("groups", []):
-                if grp.get("label", "").lower().startswith("legacy"):
-                    return list(grp.get("values", []))
-    return []
+            return {
+                v: grp.get("label", "")
+                for grp in w.get("details", {}).get("groups", [])
+                for v in grp.get("values", [])
+            }
+    return {}
 
 
 # N, W, S, E: Teso (every admin area at levels 2-4 of the six districts, all_touched) and the
@@ -295,16 +299,35 @@ GLOFAS_AREA = [2.75, 32.85, 0.45, 35.1]
 GLOFAS_LEAD_HOURS = list(range(24, 145, 24))  # Teso reads to 144 h, Elgon to 120 h
 
 
+# The version every GloFAS threshold here was fitted on. Named in the request: on the EWDS form
+# of 10 Dec 2026 "operational" is gone and version_5_0 is the operational version. The old
+# request ("operational", hydrological_model, the old variable name) fails with
+# MultiAdaptorNoDataError on that form, even for issues v4.0 has (checked 10 Dec 2026).
+GLOFAS_VERSION = "version_4_0"
+
+
+def glofas_file_versions(path: Path) -> set[str]:
+    """The GloFAS versions a delivered zip names: {"4.0"} for data_version-4.0_control.nc and
+    data_version-4.0_perturbed.nc (the form of 10 Dec 2026); empty if no name carries one."""
+    import re
+
+    with zipfile.ZipFile(path) as z:
+        return {m.group(1) for n in z.namelist() if (m := re.search(r"_version-([\d.]+)_", n))}
+
+
 def glofas_request(issue: date, nudge: int = 0, hours: list[int] | None = None) -> dict:
     """`nudge` moves the east edge by 0.001 deg per retry: EWDS caches a partial issue (members
     still being published) and serves it back to identical requests for hours (Somalia,
-    12 Oct 2026); a different area forces a fresh product. The grid is unchanged."""
+    12 Oct 2026); a different area forces a fresh product. The grid is unchanged. The keys are
+    the form of 10 Dec 2026: the 8 Dec issue asked this way is identical, value for value, to
+    the same issue asked on the old form the day before."""
     n, w, s, e = GLOFAS_AREA
     return {
-        "system_version": ["operational"],
-        "hydrological_model": ["lisflood"],
+        "system_version": [GLOFAS_VERSION],
+        "forcing": ["ecmwf_ifs"],
         "product_type": ["control_forecast", "ensemble_perturbed_forecasts"],
-        "variable": "river_discharge_in_the_last_24_hours",
+        "timespan": ["time_mean"],
+        "variable": ["average_river_discharge_in_the_last_24_hours"],
         "year": [f"{issue:%Y}"],
         "month": [f"{issue:%m}"],
         "day": [f"{issue:%d}"],

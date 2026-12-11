@@ -127,40 +127,82 @@ def glofas_deadline(issue: date) -> datetime:
     return datetime(issue.year, issue.month, issue.day, h, m, tzinfo=UTC)
 
 
-_V4_LEGACY: list[str] | None = None  # set once a check succeeds; a failure is retried
+_VERSIONS: dict[str, str] | None = None  # set once a check succeeds; a failure is retried
 
 
-def glofas_v4_retired() -> list[str]:
-    """The v4 entries EWDS lists as legacy for the GloFAS forecast: empty while v4 is the
-    operational version (the one every GloFAS threshold here was fitted on). A successful check
-    is kept for the process; a failed one (catalogue down, or a form that no longer lists the
-    legacy versions it has listed since 2023) is retried on the next call and reported in the
-    email as "not checked", never taken as a version change."""
-    global _V4_LEGACY
-    if _V4_LEGACY is None:
+def _label(version: str) -> str:
+    """version_4_0 -> v4.0"""
+    return "v" + version.removeprefix("version_").replace("_", ".")
+
+
+def glofas_versions() -> dict[str, str] | None:
+    """The versions the EWDS form offers for the GloFAS forecast (feeds.glofas_versions), or
+    None if the check failed (catalogue down, or a form with no versions listed). A success is
+    kept for the process; a failure is retried on the next call."""
+    global _VERSIONS
+    if _VERSIONS is None:
         try:
-            legacy = feeds.glofas_legacy_versions()
-            if "version_3_1" not in legacy:
-                raise ValueError(f"unexpected legacy list {legacy}")
-            print(f"EWDS GloFAS legacy versions: {legacy}")
-            _V4_LEGACY = [v for v in legacy if v.startswith("version_4")]
+            versions = feeds.glofas_versions()
+            if not versions:
+                raise ValueError("no system versions on the form")
+            print(f"EWDS GloFAS versions: {versions}")
+            _VERSIONS = versions
         except Exception as err:  # noqa: BLE001 - reported, retried; not a version change
             print(f"WARNING: GloFAS version check failed ({type(err).__name__}: {err})")
-            return []
-    return _V4_LEGACY
+    return _VERSIONS
+
+
+def glofas_v4_gone() -> bool:
+    """True once the EWDS form, read successfully, no longer offers feeds.GLOFAS_VERSION (v4.0,
+    the version every GloFAS threshold here was fitted on). A failed check is not a change:
+    the request names the version, so it cannot return another one."""
+    versions = glofas_versions()
+    return versions is not None and feeds.GLOFAS_VERSION not in versions
 
 
 def glofas_version_status() -> str:
     """One line for the email: what the version check found."""
-    retired = glofas_v4_retired()
-    if _V4_LEGACY is None:
-        return "GloFAS version NOT checked today (the EWDS catalogue did not answer)"
-    if retired:
-        return f"GloFAS is no longer v4 (EWDS lists {', '.join(retired)} as legacy)"
-    return "GloFAS v4 is still the operational version (checked against EWDS today)"
+    v4 = _label(feeds.GLOFAS_VERSION)
+    versions = glofas_versions()
+    if versions is None:
+        return f"GloFAS forecasts requested as {v4}; the EWDS version list was NOT checked today"
+    if feeds.GLOFAS_VERSION not in versions:
+        return f"EWDS no longer serves GloFAS {v4}, the version of the GloFAS thresholds"
+
+    def num(v: str) -> tuple[int, ...]:  # version_10_0 after version_4_0
+        return tuple(int(x) for x in v.removeprefix("version_").split("_") if x.isdigit())
+
+    newer = sorted((v for v in versions if num(v) > num(feeds.GLOFAS_VERSION)), key=num)
+    also = f" alongside {', '.join(map(_label, newer))}" if newer else ""
+    return f"GloFAS forecasts: {v4}, still served by EWDS{also} (checked today)"
 
 
 _NUDGE: dict[date, int] = {}  # per issue, kept across daily.py waits: never re-ask an area
+
+
+class NotV4(RuntimeError):
+    """What EWDS delivered for the v4.0 request is not shown to be v4.0 (run.check_v4)."""
+
+
+_NOT_V4: dict[date, str] = {}  # issues EWDS served as v5 under the v4.0 name, this process
+
+
+def check_v4(issue: date, path: Path) -> None:
+    """Raise NotV4 unless the zip EWDS delivered for the v4.0 request holds v4.0. For an issue
+    EWDS has not archived as v4.0 it serves the v5.0 forecast under the v4.0 name (9 and 10 Dec
+    2026), but the files say which: data_version-4.0_*.nc or data_version-5.0_*.nc on the form
+    of 10 Dec 2026. No version in the names is not shown to be v4.0. An issue served as another
+    version is remembered for the process: not asked for again today."""
+    found = feeds.glofas_file_versions(path)
+    if found == {"4.0"}:
+        return
+    if found:
+        _NOT_V4[issue] = (
+            f"GloFAS {issue:%d %b}: EWDS served GloFAS v{', v'.join(sorted(found))} for the v4.0 "
+            "request (v4.0 for this issue not on EWDS yet); the GloFAS thresholds are v4"
+        )
+        raise NotV4(_NOT_V4[issue])
+    raise NotV4(f"GloFAS {issue:%d %b}: the files EWDS delivered do not say v4.0")
 
 
 def glofas_issue(issue: date, attempts: int = 1, deadline: datetime | None = None):
@@ -179,25 +221,34 @@ def glofas_issue(issue: date, attempts: int = 1, deadline: datetime | None = Non
     deadline = deadline or glofas_deadline(issue)
     if datetime.now(UTC) >= deadline:
         raise TimeoutError(f"past the GloFAS deadline ({deadline:%d %b %H:%M} UTC)")
-    if retired := glofas_v4_retired():  # replays too: never fetch a non-v4 issue
-        raise RuntimeError(f"operational GloFAS is no longer v4 ({', '.join(retired)} is legacy)")
+    if glofas_v4_gone():  # replays too
+        raise RuntimeError(f"EWDS no longer serves GloFAS {feeds.GLOFAS_VERSION}")
+    if issue in _NOT_V4:
+        raise NotV4(_NOT_V4[issue])
     path = GLOFAS_CACHE / f"glofas_fc_{issue:%Y-%m-%d}_{issue:%d}.zip"
+    # downloaded under a name _cached does not read; kept as `path` only once shown to be v4.0
+    pending = path.with_name(f"pending_{path.name}")
     q = None
     for _ in range(attempts):
         k = _NUDGE.get(issue, 0)
         _NUDGE[issue] = k + 1
         try:
-            feeds.download_glofas(issue, path, nudge=k, deadline=deadline)
+            feeds.download_glofas(issue, pending, nudge=k, deadline=deadline)
         except TimeoutError:
             raise  # reported as "GloFAS failed (TimeoutError)": no point asking again today
         except Exception as err:  # noqa: BLE001 - not published yet, or EWDS down: reported
             print(f"GloFAS {issue}: not available ({type(err).__name__}: {str(err)[:120]})")
             return None
-        q = on_grid(feeds.open_glofas(path).sel(issue=pd.Timestamp(issue)))
-        if (n := ev.members_present(q)) >= ev.N_MEMBERS:
-            return q
+        try:
+            check_v4(issue, pending)
+            q = on_grid(feeds.open_glofas(pending).sel(issue=pd.Timestamp(issue)))
+            n = ev.members_present(q)
+            if n >= ev.N_MEMBERS:
+                pending.replace(path)
+                return q
+        finally:
+            pending.unlink(missing_ok=True)  # not v4.0, partial, or unreadable: never kept
         print(f"GloFAS {issue}: {n} of {ev.N_MEMBERS} members, asking again")
-        path.unlink()
     return q
 
 
@@ -256,6 +307,8 @@ def _try(what: str, fn):
         return fn(), None
     except Exception as err:  # noqa: BLE001 - reported as a gap in the output and the email
         print(f"{what}: failed ({type(err).__name__}: {str(err)[:160]})")
+        if isinstance(err, NotV4):
+            return None, str(err)
         why = str(err) if isinstance(err, TimeoutError) else type(err).__name__
         return None, f"{what} failed ({why[:120]})"
 
@@ -303,13 +356,12 @@ def evaluate_issue(
 def _glofas_part(issue, inp, live, ts, gl_deadline) -> list[pd.DataFrame]:
     parts = []
     t2_label = inp.cfg["t2"].get("short", "partner T2")
-    retired = glofas_v4_retired() if live else []
     gl_source = "GloFAS"
-    if retired:  # nothing is requested: the thresholds do not apply to the new version
+    if live and glofas_v4_gone():  # nothing to request: the thresholds are v4
         q, gl_source = None, "GloFAS version"
         gl_why = (
-            f"the operational GloFAS is no longer v4 (EWDS lists {', '.join(retired)} as a "
-            "legacy version); the GloFAS thresholds are v4 and must be refitted"
+            f"EWDS no longer serves GloFAS {_label(feeds.GLOFAS_VERSION)}; the GloFAS "
+            "thresholds are v4 and must be refitted"
         )
     else:
         q, err = _try(
@@ -319,6 +371,8 @@ def _glofas_part(issue, inp, live, ts, gl_deadline) -> list[pd.DataFrame]:
             ),
         )
         gl_why = err or "GloFAS issue not available"
+        if issue in _NOT_V4:  # nothing to wait for today: daily.py does not hold the email
+            gl_source = "GloFAS version"
     if q is not None and (n := ev.members_present(q)) < ev.N_MEMBERS:
         q, gl_why = None, f"GloFAS issue incomplete ({n} of {ev.N_MEMBERS} members)"
     steps = int(q.lead_day.max()) if q is not None else 0
