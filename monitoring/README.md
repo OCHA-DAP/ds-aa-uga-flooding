@@ -4,16 +4,23 @@ Daily check of the four zone triggers in the October to December window, on the 
 
 | zone | trigger | live product | published |
 |---|---|---|---|
-| Teso / Lake Kyoga | IFRC/URCS EAP as the IBF portal computes it: per admin area (levels 2 to 4), 60 % of 51 members over the zonal max of the official 5-year map | GloFAS operational forecast (EWDS `cems-glofas-forecast`) | daily; EWDS queue from minutes to hours |
-| Mount Elgon | the partner's draft triggers, as backtested in `analysis/elgon_exposure_trigger.py` and `analysis/existing_triggers.py` (parameters from the private config) | GloFAS operational forecast; GEFS control run, 00 UTC, 0.25 deg (NOAA, the series the rain backtest used); NOAA CPC soil moisture | GEFS about 04:30 UTC; CPC about 2 days behind |
+| Teso / Lake Kyoga | IFRC/URCS EAP as the IBF portal computes it: per admin area (levels 2 to 4), 60 % of 51 members over the zonal max of the official 5-year map | GloFAS forecast v4.0 (EWDS `cems-glofas-forecast`) | daily; EWDS queue from minutes to hours |
+| Mount Elgon | the partner's draft triggers, as backtested in `analysis/elgon_exposure_trigger.py` and `analysis/existing_triggers.py` (parameters from the private config) | GloFAS forecast v4.0; GEFS control run, 00 UTC, 0.25 deg (NOAA, the series the rain backtest used); NOAA CPC soil moisture | GEFS about 04:30 UTC; CPC about 2 days behind |
 | Karamoja | CHIRPS3-GEFS 5-day district mean against each district's v3 threshold, any of nine | CHIRPS3-GEFS (CHC) | about 09:20 UTC |
 | Adjumani / Albert Nile | Lake Kyoga 180-day rise OR CHIRPS3-GEFS 5-day district mean, v3 thresholds | NASA Global Water Monitor; CHIRPS3-GEFS | lake passes every 10 days, about a week behind |
 
-GloFAS version: EWDS cannot pin v4 and its files carry no version, so each run reads the
-forecast dataset's request form. When a `version_4*` entry appears under Legacy Versions, the
-operational forecast is no longer v4: both GloFAS triggers are reported not evaluated, the email
-still goes out, and the job then fails so its failure mail goes out. Refit the GloFAS
-thresholds on the new version before relying on them again.
+GloFAS version: every GloFAS threshold here was fitted on v4, so each request names
+`version_4_0` (`feeds.GLOFAS_VERSION`). Since the EWDS form of 10 Dec 2026, v5.0 is the
+operational version and v4.0 a legacy one (EWDS: v4.0 is produced for 10 months after the v5.0
+release). For an issue EWDS has not archived as v4.0 yet (after 8 Dec 2026 on 11 Dec), a v4.0
+request is still served, with the v5.0 forecast. The delivered files say which
+(`data_version-4.0_*.nc` or `data_version-5.0_*.nc`), so each issue is checked (`run.check_v4`)
+and kept only if it is v4.0; otherwise Teso and the Elgon GloFAS trigger are reported not
+evaluated (the email does not wait for them), and an issue served as v5 is not asked for again
+that day. Earlier days are asked for again by the daily gap fill until EWDS adds them. Once v4.0
+leaves the form, both GloFAS triggers are reported not evaluated, the email still goes out, and
+the job then fails so its failure mail goes out. Refit the GloFAS thresholds on a version EWDS
+serves before relying on them again.
 
 Code: `feeds.py` (one reader per product), `evaluate.py` (the rules), `run.py` (one issue, or a
 replay), `notify.py` (email), `daily.py` (the job), `static.py` (fixed inputs, built once).

@@ -1781,3 +1781,103 @@ def test_a_stalled_glofas_fill_stops_glofas_for_the_rest_of_the_run(monkeypatch,
     monkeypatch.setattr(backfill, "FILL_WAIT", timedelta(0))  # every try uses its whole wait
     backfill.fill_recent_gaps(season, INP, today=ISSUE.date())
     assert asked == [(18, {"glofas"}), (16, {"chirps"})]  # 17 Nov: no second GloFAS request
+
+
+# --- the v4 check: EWDS serves v5 under the v4.0 name for an issue not archived as v4.0 ---------
+
+
+def glofas_zip(path: Path, names: list[str]) -> None:
+    import zipfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as z:
+        for n in names:
+            z.writestr(n, b"")
+
+
+V4_NAMES = ["data_version-4.0_control.nc", "data_version-4.0_perturbed.nc"]
+V5_NAMES = ["data_version-5.0_control.nc", "data_version-5.0_perturbed.nc"]
+SOON = datetime.now(UTC) + timedelta(hours=1)
+
+
+@pytest.fixture
+def ewds(monkeypatch, tmp_path):
+    """glofas_issue against a fake EWDS: each request delivers a zip with `state["names"]` (the
+    version a real delivery names) holding `state["fc"]`; `asked` counts the requests."""
+    state = {"names": V4_NAMES, "fc": forecast({}), "asked": 0}
+    monkeypatch.setattr(R, "GLOFAS_CACHE", tmp_path / "v4")
+    monkeypatch.setattr(R, "_NUDGE", {})
+    monkeypatch.setattr(R, "_NOT_V4", {})
+    monkeypatch.setattr(R, "glofas_v4_gone", lambda: False)
+    monkeypatch.setattr(R, "on_grid", lambda da: da)
+
+    def download(issue, path, nudge=0, deadline=None, **k):
+        state["asked"] += 1
+        glofas_zip(path, state["names"])
+
+    monkeypatch.setattr(feeds, "download_glofas", download)
+    monkeypatch.setattr(feeds, "open_glofas", lambda path: state["fc"].expand_dims(issue=[ISSUE]))
+    return state
+
+
+def kept() -> list[str]:
+    return sorted(p.name for p in R.GLOFAS_CACHE.glob("*"))
+
+
+def test_a_delivery_that_says_v4_is_evaluated_and_kept(ewds):
+    assert R.glofas_issue(ISSUE.date(), deadline=SOON) is not None
+    assert kept() == ["glofas_fc_2026-11-19_19.zip"] and ewds["asked"] == 1
+    assert R._cached(ISSUE.date()) is not None  # what the day's later tries read
+
+
+def test_v5_served_under_the_v4_name_is_not_evaluated_nor_waited_for(ewds, quiet_feeds):
+    ewds["names"] = V5_NAMES  # 9 and 10 Dec 2026
+    with pytest.raises(R.NotV4, match=r"served GloFAS v5\.0 for the v4\.0 request"):
+        R.glofas_issue(ISSUE.date(), deadline=SOON)
+    assert kept() == []  # never where the cache reader looks
+    # remembered for the process: the day's later tries ask nothing
+    day = R.evaluate_issue(ISSUE.date(), fake_inputs(), live=True, gl_deadline=SOON)
+    assert ewds["asked"] == 1
+    g = day[day.source == "GloFAS version"]  # Teso and Elgon T2; Elgon T3 is rain
+    assert set(g.zone) == {"teso_kyoga", "elgon"} and g.met.isna().all()
+    assert g.detail.str.contains("served GloFAS v5.0", regex=False).all()
+    assert daily.waiting_for(day) == set()  # the email does not wait for it
+
+
+def test_a_delivery_without_a_version_is_not_evaluated(ewds):
+    ewds["names"] = ["data_0.nc", "data_1.nc"]  # the old form's names
+    with pytest.raises(R.NotV4, match=r"do not say v4\.0"):
+        R.glofas_issue(ISSUE.date(), deadline=SOON)
+    assert kept() == [] and ISSUE.date() not in R._NOT_V4  # asked (and checked) again later
+
+
+def test_an_unreadable_delivery_is_not_kept(ewds, monkeypatch):
+    def broken(path):
+        raise OSError("truncated zip")
+
+    monkeypatch.setattr(feeds, "open_glofas", broken)
+    with pytest.raises(OSError):
+        R.glofas_issue(ISSUE.date(), deadline=SOON)
+    assert kept() == []
+
+
+def test_a_partial_v4_delivery_is_not_kept(ewds):
+    part = forecast({}).copy()
+    part[10:] = np.nan
+    ewds["fc"] = part
+    q = R.glofas_issue(ISSUE.date(), deadline=SOON)
+    assert ev.members_present(q) == 10 and kept() == []
+
+
+def test_the_version_is_read_from_the_file_names(tmp_path):
+    for names, want in ((V4_NAMES, {"4.0"}), (V5_NAMES, {"5.0"}), (["data_0.nc"], set())):
+        glofas_zip(tmp_path / "x.zip", names)
+        assert feeds.glofas_file_versions(tmp_path / "x.zip") == want
+
+
+def test_a_two_digit_version_counts_as_newer(monkeypatch):
+    monkeypatch.setattr(R, "_VERSIONS", None)
+    monkeypatch.setattr(
+        feeds, "glofas_versions", lambda: {"version_10_0": "Operational", "version_4_0": "Legacy"}
+    )
+    assert "alongside v10.0" in R.glofas_version_status()

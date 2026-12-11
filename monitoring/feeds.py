@@ -22,7 +22,9 @@ One reader per operational source, each returning a small table for one issue da
                  daily steps, asked for as GLOFAS_VERSION (v4.0) by name: every GloFAS threshold
                  here was fitted on v4. Since EWDS's form of 10 Dec 2026, v5.0 is the operational
                  version and v4.0 a legacy one; glofas_versions() reads which versions the form
-                 still offers, so the day v4.0 goes the email says so.
+                 still offers, so the day v4.0 goes the email says so. For an issue EWDS has
+                 not archived as v4.0, it serves the v5.0 forecast under the v4.0 name
+                 (checked 11 Dec 2026); the files' names say which (run.check_v4).
 """
 
 from __future__ import annotations
@@ -302,6 +304,15 @@ GLOFAS_LEAD_HOURS = list(range(24, 145, 24))  # Teso reads to 144 h, Elgon to 12
 # request ("operational", hydrological_model, the old variable name) fails with
 # MultiAdaptorNoDataError on that form, even for issues v4.0 has (checked 10 Dec 2026).
 GLOFAS_VERSION = "version_4_0"
+
+
+def glofas_file_versions(path: Path) -> set[str]:
+    """The GloFAS versions a delivered zip names: {"4.0"} for data_version-4.0_control.nc and
+    data_version-4.0_perturbed.nc (the form of 10 Dec 2026); empty if no name carries one."""
+    import re
+
+    with zipfile.ZipFile(path) as z:
+        return {m.group(1) for n in z.namelist() if (m := re.search(r"_version-([\d.]+)_", n))}
 
 
 def glofas_request(issue: date, nudge: int = 0, hours: list[int] | None = None) -> dict:
