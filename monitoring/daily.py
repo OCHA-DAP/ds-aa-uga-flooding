@@ -14,7 +14,7 @@ Environment:
   DRY_RUN, TEST_EMAIL, LISTMONK_LIST_ID, LISTMONK_TEST_LIST_ID   see monitoring/notify.py
 
 After the email (the scheduled run only: not a dry run or a re-run of a past day), earlier
-issue days of the last two weeks with a trigger not
+issue days of the season with a trigger not
 evaluated get one more try each (monitoring/backfill.py), stored apart from the record for the
 next day's chart.
 
@@ -152,7 +152,7 @@ def main() -> None:
         day,
         season.sort_values("issue_date"),
         on_live_send=first_mark,
-        version_note=R.glofas_version_status() + ".",
+        version_note=R.glofas_version_status(issue) + ".",
         history=history,
         later=later,
     )

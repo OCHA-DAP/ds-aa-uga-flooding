@@ -12,7 +12,7 @@ from __future__ import annotations
 import inspect
 import re
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
@@ -36,6 +36,12 @@ def season_starts_on_the_issue_day(monkeypatch):
     """The test seasons hold a few days of November 2026: no year-specific start (the 2026
     season counts from 16 November). Tests of that rule set their own."""
     monkeypatch.setattr(notify, "SEASON_START_BY_YEAR", {})
+
+
+@pytest.fixture(autouse=True)
+def v4_archive_unknown(monkeypatch):
+    """No EWDS catalogue in tests: the v4.0 archive dates read as unknown. Tests set their own."""
+    monkeypatch.setattr(R, "v4_archived_to", lambda: None)
 
 
 def state(x):
@@ -1134,7 +1140,7 @@ def daily_run(monkeypatch):
     monkeypatch.setattr(R, "Inputs", lambda: None)
     monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live, **kw: day)
     monkeypatch.setattr(R, "blob_exists", lambda blob: False)
-    monkeypatch.setattr(R, "glofas_version_status", lambda: "checked")
+    monkeypatch.setattr(R, "glofas_version_status", lambda issue=None: "checked")
     monkeypatch.setattr(R, "glofas_v4_gone", lambda: False)
     monkeypatch.setattr(R, "evaluate_v5", lambda issue, inp: None)
     monkeypatch.setattr(
@@ -1644,7 +1650,7 @@ def test_email_covers_the_season_without_naming_readings_calculated_later(monkey
     assert table in body and table != notify.season_html(season)
 
 
-def test_recent_gaps_newest_first_skipping_today_old_and_filled_days(monkeypatch, blob):
+def test_gaps_of_the_whole_season_newest_first_skipping_today_and_filled_days(monkeypatch, blob):
     from monitoring import backfill
 
     days = ["2026-11-06", "2026-11-10", "2026-11-17", "2026-11-18", "2026-11-19"]
@@ -1659,8 +1665,8 @@ def test_recent_gaps_newest_first_skipping_today_old_and_filled_days(monkeypatch
     monkeypatch.setattr(R, "evaluate_issue", later)
     t0 = datetime.now(UTC)
     filled = backfill.fill_recent_gaps(season, INP, today=ISSUE.date())
-    want = [pd.Timestamp("2026-11-17").date(), pd.Timestamp("2026-11-10").date()]
-    assert [a for a, _ in asked] == want == filled  # 19 Nov is today; tomorrow's chart starts 7 Nov
+    want = [date(2026, 11, 17), date(2026, 11, 10), date(2026, 11, 6)]  # 6 Nov: 13 days back
+    assert [a for a, _ in asked] == want == filled  # 19 Nov is today; 18 Nov already filled
     assert all(t0 < dl <= datetime.now(UTC) + backfill.FILL_WAIT for _, dl in asked)
 
 
@@ -1792,6 +1798,46 @@ def test_a_stalled_glofas_fill_stops_glofas_for_the_rest_of_the_run(monkeypatch,
     assert asked == [(18, {"glofas"}), (16, {"chirps"})]  # 17 Nov: no second GloFAS request
 
 
+def test_no_glofas_fill_for_an_issue_the_form_does_not_list_as_v4(monkeypatch, blob):
+    from monitoring import backfill
+
+    # GloFAS gaps only (Teso and Elgon T2) on 16-18 Nov; the form lists v4.0 to 16 Nov
+    def glofas_gap(d):
+        g = gap_day(d)
+        g["met"] = g.met.astype(object)
+        g.loc[~g.zone.isin(["teso_kyoga", "elgon"]), "met"] = False
+        return g
+
+    season = pd.concat([glofas_gap(d) for d in ("2026-11-16", "2026-11-17", "2026-11-18")])
+    asked = []
+
+    def later(issue, inp, live, gl_deadline=None, need=None):
+        asked.append((issue.day, need))
+        return evaluated(gap_day(f"{issue:%Y-%m-%d}"))
+
+    monkeypatch.setattr(R, "evaluate_issue", later)
+    monkeypatch.setattr(R, "v4_archived_to", lambda: date(2026, 11, 16))
+    backfill.fill_recent_gaps(season, INP, today=ISSUE.date())
+    assert [d for d, need in asked if "glofas" in need] == [16]  # 17, 18 Nov: would be v5
+    monkeypatch.setattr(R, "v4_archived_to", lambda: None)  # the form unread: every day asked
+    asked.clear()
+    backfill.fill_recent_gaps(season, INP, today=ISSUE.date())
+    assert [d for d, need in asked if "glofas" in need] == [18, 17]  # 16 Nov: filled above
+
+
+def test_the_version_line_says_when_v5_was_served_for_the_v4_request(monkeypatch):
+    monkeypatch.setattr(R, "_VERSIONS", {"version_5_0": "Operational", "version_4_0": "Legacy"})
+    monkeypatch.setattr(R, "_NOT_V4", {})
+    assert "still served by EWDS alongside v5.0" in R.glofas_version_status(ISSUE.date())
+    R._NOT_V4[ISSUE.date()] = "served v5"
+    monkeypatch.setattr(R, "v4_archived_to", lambda: date(2026, 11, 8))
+    line = R.glofas_version_status(ISSUE.date())
+    assert "still served" not in line
+    assert "lists v4.0 forecasts to 08 Nov" in line and "19 Nov issue EWDS served v5.0" in line
+    monkeypatch.setattr(R, "v4_archived_to", lambda: None)
+    assert "still lists v4.0" in R.glofas_version_status(ISSUE.date())
+
+
 # --- the v4 check: EWDS serves v5 under the v4.0 name for an issue not archived as v4.0 ---------
 
 
@@ -1813,15 +1859,17 @@ SOON = datetime.now(UTC) + timedelta(hours=1)
 def ewds(monkeypatch, tmp_path):
     """glofas_issue against a fake EWDS: each request delivers a zip with `state["names"]` (the
     version a real delivery names) holding `state["fc"]`; `asked` counts the requests."""
-    state = {"names": V4_NAMES, "fc": forecast({}), "asked": 0}
+    state = {"names": V4_NAMES, "fc": forecast({}), "asked": 0, "v4_to": None}
     monkeypatch.setattr(R, "GLOFAS_CACHE", tmp_path / "v4")
     monkeypatch.setattr(R, "_NUDGE", {})
     monkeypatch.setattr(R, "_NOT_V4", {})
     monkeypatch.setattr(R, "glofas_v4_gone", lambda: False)
     monkeypatch.setattr(R, "on_grid", lambda da: da)
+    monkeypatch.setattr(R, "v4_archived_to", lambda: state["v4_to"])  # the form's v4.0 dates
 
     def download(issue, path, nudge=0, deadline=None, **k):
         state["asked"] += 1
+        state.setdefault("nudges", []).append(nudge)
         glofas_zip(path, state["names"])
 
     monkeypatch.setattr(feeds, "download_glofas", download)
@@ -1851,6 +1899,58 @@ def test_v5_served_under_the_v4_name_is_not_evaluated_nor_waited_for(ewds, quiet
     assert set(g.zone) == {"teso_kyoga", "elgon"} and g.met.isna().all()
     assert g.detail.str.contains("served GloFAS v5.0", regex=False).all()
     assert daily.waiting_for(day) == set()  # the email does not wait for it
+
+
+def test_v5_while_v4_is_archived_day_by_day_is_asked_for_again(ewds, quiet_feeds):
+    # the form lists v4.0 to the day before: this issue's v4.0 may come later today
+    ewds["names"], ewds["v4_to"] = V5_NAMES, ISSUE.date() - timedelta(days=1)
+    with pytest.raises(R.NotV4, match=r"not on EWDS yet; listed to 18 Nov"):
+        R.glofas_issue(ISSUE.date(), deadline=SOON)
+    assert ISSUE.date() not in R._NOT_V4 and kept() == []
+    day = R.evaluate_issue(ISSUE.date(), fake_inputs(), live=True, gl_deadline=SOON)
+    assert ewds["asked"] == 2 and ewds["nudges"] == [0, 1]  # a new area: no cached v5 product
+    g = day[day.zone == "teso_kyoga"]
+    assert g.met.isna().all() and (g.source == "GloFAS").all()
+    assert "GloFAS" in daily.waiting_for(day)  # the email waits, to WAIT_UNTIL_UTC
+    ewds["names"] = V4_NAMES  # archived later the same day
+    day = R.evaluate_issue(ISSUE.date(), fake_inputs(), live=True, gl_deadline=SOON)
+    assert day[day.zone == "teso_kyoga"].met.notna().all() and kept()
+
+
+def test_v5_while_v4_is_behind_or_unknown_is_not_waited_for(ewds, quiet_feeds):
+    ewds["names"] = V5_NAMES
+    for to in (ISSUE.date() - timedelta(days=3), None):  # behind, or the catalogue unread
+        R._NOT_V4.clear()
+        ewds["v4_to"] = to
+        with pytest.raises(R.NotV4):
+            R.glofas_issue(ISSUE.date(), deadline=SOON)
+        assert ISSUE.date() in R._NOT_V4
+
+
+def test_the_last_listed_issue_is_read_from_the_constraints(monkeypatch):
+    rows = [
+        {
+            "system_version": ["version_4_0"],
+            "year": ["2026"],
+            "month": ["11", "12"],
+            "day": ["1", "8", "31"],
+        },
+        {"system_version": ["version_5_0"], "year": ["2026"], "month": ["12"], "day": ["9"]},
+    ]
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return rows
+
+    import requests
+
+    monkeypatch.setattr(requests, "get", lambda *a, **k: Resp())
+    assert feeds.glofas_last_issue("version_4_0") == date(2026, 12, 31)
+    assert feeds.glofas_last_issue("version_5_0") == date(2026, 12, 9)
+    assert feeds.glofas_last_issue("version_6_0") is None
 
 
 def test_a_delivery_without_a_version_is_not_evaluated(ewds):
