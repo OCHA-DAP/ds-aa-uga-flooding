@@ -22,6 +22,14 @@ leaves the form, both GloFAS triggers are reported not evaluated, the email stil
 the job then fails so its failure mail goes out. Refit the GloFAS thresholds on a version EWDS
 serves before relying on them again.
 
+GloFAS v5, for information: after the email is sent, the run asks for the v5.0 issue and stores
+Teso and Elgon T2 on it in `private/monitoring/glofas_v5/{issue}.parquet`, never in the record,
+the season or the email. The restricted page (`pipeline/build_monitoring_page.py`) shows them in
+its last section, "GloFAS v5, for information". Teso reads ECMWF's v5 5-year return-level map
+(`flood_threshold_glofas_v5_rl_5.0.nc`, CEMS "Auxiliary Data" page) as it reads the v4 one;
+Elgon T2 reads the partner's return period refitted on the v5 reanalysis. The request waits at
+most `GLOFAS_V5_WAIT_MINUTES` (default 20), never past the v4 GloFAS deadline. No backfill.
+
 Code: `feeds.py` (one reader per product), `evaluate.py` (the rules), `run.py` (one issue, or a
 replay), `notify.py` (email), `daily.py` (the job), `static.py` (fixed inputs, built once).
 
@@ -34,6 +42,7 @@ on the dev blob.
 
 ```bash
 uv run python monitoring/static.py                          # once, or after a threshold change
+uv run python monitoring/static.py v5                       # the v5 levels (v5 map + reanalysis local)
 uv run python monitoring/run.py 2026-10-01 2026-11-18       # replay a range (archived feeds)
 uv run python monitoring/daily.py                           # today; DRY_RUN=true by default
 uv run python monitoring/backfill.py 2026-11-17             # a day not run, or its gaps
@@ -62,7 +71,8 @@ evaluated; if a product is missing from the archive for good, that gap stays in 
 `daily.py` flags: `DRY_RUN` (default true: render to `monitoring/out/`, send and write nothing),
 `TEST_EMAIL` (default true: `[TEST]` subject, to `LISTMONK_TEST_LIST_ID`, default 103; the prod job
 uses 150), `LISTMONK_LIST_ID` (live list, required
-when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45).
+when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45),
+`GLOFAS_V5_WAIT_MINUTES` (default 20).
 
 ## Blob (dev, `ds-aa-uga-flooding/`)
 
@@ -72,14 +82,17 @@ when `TEST_EMAIL=false`), `MONITORING_DATE`, `WAIT_UNTIL_UTC` (default 15:45).
 - `private/monitoring/replay/`: replays (`run.py`), kept apart from the operational record
 - `private/monitoring/backfill/`: calculated later (`backfill.py`): days the job did not run, and
   triggers a run could not evaluate; chart only
+- `private/monitoring/glofas_v5/{issue}.parquet`: the email's GloFAS v5 section (not the record)
 - `monitoring/static/teso_units.parquet`, `monitoring/config/thresholds.csv`,
-  `private/monitoring/elgon_t2_cells.parquet`: fixed inputs
+  `private/monitoring/elgon_t2_cells.parquet`: fixed inputs; `teso_units_v5.parquet` and
+  `elgon_t2_cells_v5.parquet` beside them: the v5 levels
 
 ## Databricks
 
 `databricks.yml` defines `uga_flood_monitoring` (10:00 UTC, Oct to Dec). It waits for the day's
 data until 15:45 UTC, and for a GloFAS request EWDS has already accepted until 17:30 UTC
-(`glofas_deadline_utc`), so the email can arrive as late as about 17:30 UTC. Defaults are safe:
+(`glofas_deadline_utc`), so the email can arrive as late as about 17:30 UTC. The GloFAS v5 wait
+(up to 20 minutes) never runs past that deadline. Defaults are safe:
 `dry_run` true, `test_email` true. Only the prod target sends live, to Listmonk list 148
 "Uganda Monitoring". A dev deploy with its defaults cannot; a manual run with overridden
 parameters can, so check the parameters before "Run now".

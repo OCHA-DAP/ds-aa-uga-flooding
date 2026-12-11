@@ -2,11 +2,15 @@
 
 Waits for the two forecasts that publish during the day (CHIRPS3-GEFS ~09:20 UTC; GloFAS on
 EWDS, whose queue can take hours) and retries every RETRY_MINUTES until WAIT_UNTIL_UTC; after
-that it evaluates with what it has and the email names what is missing.
+that it evaluates with what it has and the email names what is missing. After the email, the
+GloFAS v5 issue, for the restricted page only (run.evaluate_v5): waited for at most
+GLOFAS_V5_WAIT_MINUTES (default 20, never past the GloFAS deadline); stored in
+private/monitoring/glofas_v5/, never in the record or the email.
 
 Environment:
   MONITORING_DATE   issue day (YYYY-MM-DD); default today (UTC)
   WAIT_UNTIL_UTC    HH:MM, default 15:45
+  GLOFAS_V5_WAIT_MINUTES   default 20
   DRY_RUN, TEST_EMAIL, LISTMONK_LIST_ID, LISTMONK_TEST_LIST_ID   see monitoring/notify.py
 
 After the email (the scheduled run only: not a dry run or a re-run of a past day), earlier
@@ -82,6 +86,17 @@ def mark_sent(record: dict, blob: str, attempts: int = 3) -> None:
             time.sleep(10)
 
 
+def store_v5(issue: date, inp) -> None:
+    """Teso and Elgon T2 on the GloFAS v5 issue (run.evaluate_v5) to run.V5_OUT, for the
+    restricted page. Never raises."""
+    try:
+        v5 = R.evaluate_v5(issue, inp)
+        print(v5[["zone", "trigger", "place", "met"]].to_string(index=False))
+        R.write_v5(keep_fuller(v5, f"{R.V5_OUT}/{issue:%Y-%m-%d}.parquet"))
+    except Exception as err:  # noqa: BLE001
+        print(f"WARNING: GloFAS v5 readings not stored ({type(err).__name__}: {str(err)[:120]})")
+
+
 def main() -> None:
     issue = date.fromisoformat(os.getenv("MONITORING_DATE") or datetime.now(UTC).date().isoformat())
     if issue.month not in R.SEASON_MONTHS:
@@ -147,6 +162,10 @@ def main() -> None:
         print(f"WARNING: Listmonk did not confirm delivery of campaign {result.get('campaign')}")
     if result.get("sent") and not result.get("test"):
         mark_sent(result, sent_blob)  # the full record, with the delivery check
+    # GloFAS v5 for the restricted page, once the email is out: read by no trigger, stored apart
+    # from the record (run.V5_OUT), and nothing in it may fail the run.
+    if not dry:
+        store_v5(issue, inp)
     # Earlier days' gaps, once the email is out, for the next day's chart. Not in a re-run of a
     # past day: with queueing on, a long fill would hold up the next scheduled run.
     if not dry and not rerun:

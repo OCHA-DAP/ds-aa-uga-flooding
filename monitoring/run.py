@@ -37,7 +37,9 @@ from src.frameworks import read_private_config
 from src.zones import load_adm2
 
 GLOFAS_CACHE = ROOT / "data" / "glofas" / "raw" / "forecast_monitoring"
+GLOFAS_CACHE_V5 = ROOT / "data" / "glofas" / "raw" / "forecast_monitoring_v5"  # apart: never v4
 OUT = f"{PROJECT_PREFIX}/private/monitoring"  # operational record, written by daily.py
+V5_OUT = f"{OUT}/glofas_v5"  # GloFAS v5 for the restricted page, one file per day: not the record
 REPLAY = f"{OUT}/replay"
 BACKFILL = f"{OUT}/backfill"  # calculated later (backfill.py): days the job did not run, and
 # the triggers a run could not evaluate on the day
@@ -73,12 +75,25 @@ class Inputs:
         )
         self.soil_hist = sh[sh.pcode.isin(self.elgon_adm.ADM2_PCODE)]
         self._passes = None
+        self._v5 = None
 
     @property
     def passes(self) -> pd.DataFrame:
         if self._passes is None:
             self._passes = feeds.kyoga_levels()
         return self._passes
+
+    @property
+    def v5(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """(Teso units, Elgon T2 cells) on GloFAS v5 levels (monitoring/static.py v5)."""
+        if self._v5 is None:
+            self._v5 = (
+                stratus.load_parquet_from_blob(f"{STATIC}/teso_units_v5.parquet", stage="dev"),
+                stratus.load_parquet_from_blob(
+                    f"{PRIVATE_STATIC}/elgon_t2_cells_v5.parquet", stage="dev"
+                ),
+            )
+        return self._v5
 
 
 # --- GloFAS ------------------------------------------------------------------------------------
@@ -250,6 +265,95 @@ def glofas_issue(issue: date, attempts: int = 1, deadline: datetime | None = Non
             pending.unlink(missing_ok=True)  # not v4.0, partial, or unreadable: never kept
         print(f"GloFAS {issue}: {n} of {ev.N_MEMBERS} members, asking again")
     return q
+
+
+# --- GloFAS v5, for information ----------------------------------------------------------------
+
+V5_TESO = "IFRC/URCS EAP (GloFAS v5)"
+
+
+def v5_deadline(issue: date) -> datetime:
+    """When the daily job stops waiting for the v5 issue: GLOFAS_V5_WAIT_MINUTES (default 20) from
+    now (asked after the email), and never past the v4 GloFAS deadline (glofas_deadline), so the
+    run ends well before the task's 8-hour timeout. Read here, not at import: a bad value fails
+    the v5 readings only."""
+    wait = timedelta(minutes=float(os.getenv("GLOFAS_V5_WAIT_MINUTES") or 20))
+    return min(datetime.now(UTC) + wait, glofas_deadline(issue))
+
+
+_NUDGE_V5: dict[date, int] = {}
+
+
+def v5_path(issue: date) -> Path:
+    return GLOFAS_CACHE_V5 / f"glofas5_fc_{issue:%Y-%m-%d}.zip"
+
+
+def glofas_v5_issue(issue: date, deadline: datetime):
+    """The GloFAS v5 forecast for one issue: from the v5 cache, else one EWDS request polled
+    until `deadline` (TimeoutError after it). None if EWDS refuses the request. A partial issue is
+    returned (the caller reports it) but not kept, so a later run asks again."""
+    path = v5_path(issue)
+    if not path.exists():
+        if os.getenv("GLOFAS_OFFLINE", "").lower() == "true":  # from the cache only, as v4
+            return None
+        if datetime.now(UTC) >= deadline:
+            raise TimeoutError(f"past the GloFAS v5 wait ({deadline:%H:%M} UTC)")
+        k = _NUDGE_V5.get(issue, 0)  # as v4: a re-asked partial issue needs a new area
+        _NUDGE_V5[issue] = k + 1
+        try:
+            feeds.download_glofas(issue, path, nudge=k, deadline=deadline, version=feeds.GLOFAS_V5)
+        except TimeoutError:
+            raise
+        except Exception as err:  # noqa: BLE001 - not published yet, or EWDS down: reported
+            print(f"GloFAS v5 {issue}: not available ({type(err).__name__}: {str(err)[:120]})")
+            return None
+        if (found := feeds.glofas_file_versions(path)) != {"5.0"}:  # as v4: the names say which
+            path.unlink()
+            print(f"GloFAS v5 {issue}: the delivered files say {sorted(found) or 'no version'}")
+            return None
+    q = on_grid(feeds.open_glofas(path).sel(issue=pd.Timestamp(issue)))
+    if ev.members_present(q) < ev.N_MEMBERS:
+        path.unlink()
+    return q
+
+
+def evaluate_v5(issue: date, inp, deadline: datetime | None = None) -> pd.DataFrame:
+    """Teso and Elgon T2 on the GloFAS v5 forecast and v5 levels, for the restricted page
+    only: never in the record, the season or the email. Teso: ECMWF's v5 5-year
+    return-level map, read as the trigger reads the v4 one; Elgon T2: the partner return period
+    refitted on the v5 reanalysis. The thresholds are read first: without them, no request."""
+    ts = pd.Timestamp(issue)
+    t2 = f"{inp.cfg['t2'].get('short', 'partner T2')} on GloFAS v5"
+    thr, why = _try("GloFAS v5 levels", lambda: inp.v5)
+    q = None
+    if thr is not None:
+        deadline = deadline or v5_deadline(issue)
+        q, err = _try("GloFAS v5", lambda: glofas_v5_issue(issue, deadline))
+        why = err or "GloFAS v5 issue not available"
+    if q is not None and (n := ev.members_present(q)) < ev.N_MEMBERS:
+        q, why = None, f"GloFAS v5 issue incomplete ({n} of {ev.N_MEMBERS} members)"
+    steps = int(q.lead_day.max()) if q is not None else 0
+    short = f"GloFAS v5 forecast has steps to {24 * steps} h only"
+    v5 = "GloFAS v5 forecast"
+    if steps >= ev.TESO_STEPS:
+        teso = ev.teso(q, thr[0], ts).assign(trigger=V5_TESO, source=v5)
+    else:
+        teso = missing("teso_kyoga", V5_TESO, v5, issue, why if q is None else short)
+    if steps >= ev.T2_STEPS:
+        e = ev.elgon_t2(q, thr[1], inp.cfg, ts)
+        elgon = e.assign(trigger=t2, source=e.source.str.replace("GloFAS operational forecast", v5))
+    else:
+        elgon = missing("elgon", t2, v5, issue, why if q is None else short)
+    out = pd.concat([teso, elgon], ignore_index=True)
+    out.insert(0, "issue_date", ts)
+    return out
+
+
+def write_v5(v5: pd.DataFrame) -> None:
+    issue = v5.issue_date.iloc[0]
+    d = v5.copy()
+    d["met"] = d.met.astype("object")
+    stratus.upload_parquet_to_blob(d, f"{V5_OUT}/{issue:%Y-%m-%d}.parquet", stage="dev")
 
 
 # --- GFS / ICON 72-hour rain -------------------------------------------------------------------

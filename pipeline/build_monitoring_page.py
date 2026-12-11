@@ -13,6 +13,7 @@ with numbers computed here; nothing partner-specific is written in this file.
 
 Inputs (dev blob, ds-aa-uga-flooding/):
   private/monitoring/replay/season/{year}.parquet   monitoring/run.py replay of the season
+  private/monitoring/glofas_v5/{issue}.parquet   GloFAS v5 readings (daily.store_v5), last section
   processed/chirps_gefs/chirps3_gefs_5day_adm2.parquet   the v3 hindcast
   IMERG late daily (prod blob, raster/imerg/daily/late/v7/), Lake Kyoga passes (NASA GWM)
 
@@ -629,6 +630,59 @@ def lake(D: dict) -> tuple[str, list[dict]]:
     return txt, [spec]
 
 
+def glofas_v5(year: int) -> str:
+    """The GloFAS v5 section, last on the page: the daily job's v5 readings
+    (private/monitoring/glofas_v5/, run.evaluate_v5), read by no trigger. One row per issue day,
+    then the newest day's table as the email shows it."""
+    from monitoring import notify
+    from monitoring import run as R
+
+    names = sorted(
+        b.name
+        for b in stratus.get_container_client(stage="dev").list_blobs(
+            name_starts_with=f"{R.V5_OUT}/"
+        )
+        if b.name.endswith(".parquet") and f"/{year}-" in b.name
+    )
+    head = (
+        "<h2>GloFAS v5, for information</h2><p>Not read by the triggers above: those on GloFAS "
+        "(Teso, and Mount Elgon's river trigger) use v4. Teso: ECMWF's GloFAS v5 5-year return "
+        "levels, read as the IBF portal's rule reads the v4 ones. Mount Elgon: the FAO return "
+        "period refitted on the GloFAS v5 reanalysis. Shares are the highest reading over its "
+        "threshold that day.</p>"
+    )
+    if not names:
+        return head + "<p>No GloFAS v5 readings stored yet.</p>"
+    v5 = pd.concat(
+        [stratus.load_parquet_from_blob(n, stage="dev") for n in names], ignore_index=True
+    )
+    v5["c"] = notify.closeness(v5)
+    zones = [("teso_kyoga", "Teso / Lake Kyoga"), ("elgon", "Mount Elgon river trigger")]
+    rows = ""
+    for d, g in v5.groupby("issue_date", sort=False):
+        cells = ""
+        for z, _ in zones:
+            t = g[g.zone == z]
+            if t.empty or t.met.isna().all():
+                cells += "<td>not evaluated</td>"
+                continue
+            state = "<b>met</b>" if t.met.eq(True).any() else "not met"
+            cells += f"<td>{state} | {hp(t.c.max())}</td>"
+        rows += f"<tr><td>{day(d)}</td>{cells}</tr>"
+    table = (
+        "<div class='tw'><table><thead><tr><th>Issue day</th>"
+        + "".join(f"<th>{e(lbl)}</th>" for _, lbl in zones)
+        + f"</tr></thead><tbody>{rows}</tbody></table></div>"
+    )
+    last = v5[v5.issue_date == v5.issue_date.max()].drop(columns="c")
+    return (
+        head
+        + table
+        + f"<h3>{day(last.issue_date.iloc[0])} in full</h3>"
+        + notify.results_html(last)
+    )
+
+
 def page(D: dict, year: int) -> tuple[str, list[str]]:
     txt = read_private_config("monitoring_page.local.json")
     cfg = read_private_config("partner_triggers.local.json")
@@ -728,7 +782,8 @@ def page(D: dict, year: int) -> tuple[str, list[str]]:
         )
         + "<h3>Not decided yet</h3><ul>"
         + "".join(f"<li>{e(x)}</li>" for x in open_items)
-        + "</ul></div>"
+        + "</ul>"
+        + f"<section>{glofas_v5(year)}</section></div>"
     )
     script = (
         f'<script src="../assets/monitoring.js?v={CSS_V}"></script>'
@@ -756,7 +811,7 @@ def main(year: str = "2026") -> None:
         bp.PAGES / "monitoring" / "index.html",
         title="Uganda flood AA: season monitoring",
         instructions="Restricted: includes unpublished partner material. Password shared internally.",
-        probes=[*probes, "How this replay differs"],
+        probes=[*probes, "How this replay differs", "GloFAS v5, for information"],
     )
 
 
