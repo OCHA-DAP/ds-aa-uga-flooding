@@ -9,17 +9,21 @@ Daily check of the four zone triggers in the October to December window, on the 
 | Karamoja | CHIRPS3-GEFS 5-day district mean against each district's v3 threshold, any of nine | CHIRPS3-GEFS (CHC) | about 09:20 UTC |
 | Adjumani / Albert Nile | Lake Kyoga 180-day rise OR CHIRPS3-GEFS 5-day district mean, v3 thresholds | NASA Global Water Monitor; CHIRPS3-GEFS | lake passes every 10 days, about a week behind |
 
-GloFAS version: every GloFAS threshold here was fitted on v4, so each request names
-`version_4_0` (`feeds.GLOFAS_VERSION`). Since the EWDS form of 10 Dec 2026, v5.0 is the
-operational version and v4.0 a legacy one (EWDS: v4.0 is produced for 10 months after the v5.0
-release). For an issue EWDS has not archived as v4.0 yet (after 8 Dec 2026 on 11 Dec), a v4.0
-request is still served, with the v5.0 forecast. The delivered files say which
-(`data_version-4.0_*.nc` or `data_version-5.0_*.nc`), so each issue is checked (`run.check_v4`)
-and kept only if it is v4.0. An issue served as v5 is asked for again through the day (the
-email waits, to `WAIT_UNTIL_UTC`) while the EWDS form lists v4.0 to within two days of it
-(`run.V4_ARCHIVE_LAG`: v4.0 being archived day by day); while v4.0 is further behind, or the
-form cannot be read, Teso and the Elgon GloFAS trigger are reported not evaluated, the email does
-not wait for them, and the issue is not asked for again that day. Earlier days are asked for again by the daily gap fill until EWDS adds them. Once v4.0
+GloFAS version: every GloFAS threshold here was fitted on v4, so each request names v4.0. Since
+the EWDS form of 10 Dec 2026, v5.0 is the operational version and v4.0 a legacy one (EWDS: v4.0
+is produced for 10 months after the v5.0 release). Since the form of 14 Dec 2026, v4.0 has two
+names by issue date: `version_4_0` to 8 Dec 2026 (`feeds.GLOFAS_VERSION`) and
+`version_4_0_legacy` from 9 Dec (`feeds.GLOFAS_V4_LEGACY`; `feeds.v4_version` picks one).
+`version_4_0` asked for a later issue was served with the v5.0 forecast (11 Dec 2026). The
+delivered files say which (`data_version-4.0_*.nc`, `data_version-4.0-expver4_*.nc` for the
+legacy name, or `data_version-5.0_*.nc`), so each issue is checked (`run.check_v4`) and kept only
+if it is v4.0. The legacy name is archived some days after the issue (15 Dec 2026: listed to
+11 Dec). An issue EWDS refuses (not archived yet) is asked for again through the day, and the
+email waits for it to `WAIT_UNTIL_UTC`, however far behind the form is. An issue served as
+another version is asked for again the same way while the EWDS form lists v4.0 to within two
+days of it (`run.V4_ARCHIVE_LAG`); while v4.0 is further behind, or the form cannot be read,
+Teso and the Elgon GloFAS trigger are reported not evaluated, the email does not wait for them,
+and the issue is not asked for again that day. Earlier days are asked for again by the daily gap fill until EWDS adds them. Once v4.0
 leaves the form, both GloFAS triggers are reported not evaluated, the email still goes out, and
 the job then fails so its failure mail goes out. Refit the GloFAS thresholds on a version EWDS
 serves before relying on them again.
@@ -56,7 +60,7 @@ evaluated in full). The readings the job made on the day are never replaced, and
 sources of the missing triggers are read again. The scheduled run does the second part itself:
 after its email (not in a dry run or a re-run of a past day) it gives each earlier issue day of the season
 with a trigger not evaluated one more try, newest first (GloFAS only up to the last issue the
-EWDS form lists for v4.0), so the next
+EWDS form lists for v4.0 under either name), so the next
 day's chart has it (most often GloFAS, when EWDS delivered the issue late or with members
 missing). Each GloFAS request waits 20 minutes at most; once one uses the whole wait, the run asks
 EWDS for no more. No day is started later than 7 hours after the job's start. The email's chart and season table both cover the season

@@ -128,8 +128,8 @@ def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> li
     """For the daily job, after its email: one try per earlier issue day of the season whose
     record (`season`) has a trigger not evaluated and not yet filled, newest first. GloFAS is
     asked for only up to the last issue the EWDS form lists for v4.0 (run.v4_archived_to; every
-    day if the form cannot be read): a later issue would be served as v5 and discarded, a
-    request wasted on the shared queue. Once a GloFAS fill uses its whole FILL_WAIT (EWDS
+    day if the form cannot be read; version_4_0 to 8 Dec 2026, version_4_0_legacy after): a later
+    issue would be refused or served as v5, a request wasted on the shared queue. Once a GloFAS fill uses its whole FILL_WAIT (EWDS
     stalled), no more GloFAS this run. Never raises; returns the days it filled."""
     today = today or datetime.now(UTC).date()
     stop = R._STARTED + JOB_BUDGET

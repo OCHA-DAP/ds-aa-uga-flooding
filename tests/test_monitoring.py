@@ -770,23 +770,85 @@ def test_a_v4_no_longer_served_skips_glofas_and_is_not_waited_for(monkeypatch, q
 
 
 def test_v4_as_a_legacy_version_is_still_requested(monkeypatch):
-    # the EWDS form of 10 Dec 2026: v5.0 operational, v4.0 legacy
+    # the EWDS form of 14 Dec 2026: v4.0 named by issue date, version_4_0 to 8 Dec 2026 and
+    # version_4_0_legacy from 9 Dec
     monkeypatch.setattr(R, "_VERSIONS", None)
     monkeypatch.setattr(
         feeds,
         "glofas_versions",
-        lambda: {"version_5_0": "Operational", "version_4_0": "Legacy versions"},
+        lambda: {
+            "version_5_0": "Version 5.0",
+            "version_4_0": "Version 4.0",
+            "version_4_0_legacy": "Version 4.0 legacy",
+        },
     )
-    assert R.glofas_v4_gone() is False
-    assert R.glofas_version_status() == (
+    assert R.glofas_v4_gone(date(2026, 12, 8)) is False
+    assert R.glofas_v4_gone(date(2026, 12, 15)) is False
+    assert R.glofas_version_status(date(2026, 12, 15)) == (
         "GloFAS forecasts: v4.0, still served by EWDS alongside v5.0 (checked today)"
     )
+
+
+def test_v4_is_gone_for_an_issue_whose_v4_name_the_form_drops(monkeypatch):
+    # the form of 10 Dec 2026 had no version_4_0_legacy: v4.0 for 9 Dec on was not offered
+    monkeypatch.setattr(R, "_VERSIONS", {"version_5_0": "Operational", "version_4_0": "Legacy"})
+    assert R.glofas_v4_gone(date(2026, 12, 8)) is False
+    assert R.glofas_v4_gone(date(2026, 12, 9)) is True
+
+
+def test_the_v4_name_follows_the_issue_date():
+    assert feeds.v4_version(date(2026, 12, 8)) == "version_4_0"
+    assert feeds.v4_version(date(2026, 12, 9)) == "version_4_0_legacy"
+    assert feeds.glofas_request(date(2026, 11, 19))["system_version"] == ["version_4_0"]
+    assert feeds.glofas_request(date(2026, 12, 11))["system_version"] == ["version_4_0_legacy"]
+    v5 = feeds.glofas_request(date(2026, 12, 11), version=feeds.GLOFAS_V5)
+    assert v5["system_version"] == ["version_5_0"]
+
+
+@pytest.mark.parametrize(
+    "widget, want",
+    [
+        (  # the form of 10 Dec 2026: versions in labelled groups
+            {
+                "groups": [
+                    {"label": "Operational", "values": ["version_5_0"]},
+                    {"label": "Legacy versions", "values": ["version_4_0"]},
+                ]
+            },
+            {"version_5_0": "Operational", "version_4_0": "Legacy versions"},
+        ),
+        (  # the form of 14 Dec 2026: no groups, a label per version
+            {
+                "values": ["version_5_0", "version_4_0", "version_4_0_legacy"],
+                "labels": {
+                    "version_5_0": "Version 5.0",
+                    "version_4_0_legacy": "Version 4.0 legacy",
+                },
+            },
+            {
+                "version_5_0": "Version 5.0",
+                "version_4_0": "",
+                "version_4_0_legacy": "Version 4.0 legacy",
+            },
+        ),
+    ],
+)
+def test_the_versions_are_read_from_either_form(monkeypatch, widget, want):
+    import src.datasources.glofas as g
+
+    form = [{"name": "product_type"}, {"name": "system_version", "details": widget}]
+    collection = type("C", (), {"form": form})()
+    client = type("Cl", (), {"get_collection": lambda self, name: collection})()
+    monkeypatch.setattr(g, "_client", lambda **k: type("W", (), {"client": client})())
+    assert feeds.glofas_versions() == want
 
 
 def test_a_two_digit_version_counts_as_newer(monkeypatch):
     monkeypatch.setattr(R, "_VERSIONS", None)
     monkeypatch.setattr(
-        feeds, "glofas_versions", lambda: {"version_10_0": "Operational", "version_4_0": "Legacy"}
+        feeds,
+        "glofas_versions",
+        lambda: {"version_10_0": "Operational", "version_4_0": "Legacy", "version_4_0_legacy": ""},
     )
     assert "alongside v10.0" in R.glofas_version_status()
 
@@ -1141,7 +1203,7 @@ def daily_run(monkeypatch):
     monkeypatch.setattr(R, "evaluate_issue", lambda issue, inp, live, **kw: day)
     monkeypatch.setattr(R, "blob_exists", lambda blob: False)
     monkeypatch.setattr(R, "glofas_version_status", lambda issue=None: "checked")
-    monkeypatch.setattr(R, "glofas_v4_gone", lambda: False)
+    monkeypatch.setattr(R, "glofas_v4_gone", lambda issue=None: False)
     monkeypatch.setattr(R, "evaluate_v5", lambda issue, inp: None)
     monkeypatch.setattr(
         notify, "send", lambda d, s, **kw: sent.update(kw, season=s) or {"sent": False}
@@ -1733,7 +1795,7 @@ def test_daily_fills_earlier_gaps_after_the_email_never_in_a_dry_run(monkeypatch
 def test_glofas_issue_keeps_to_a_given_deadline(monkeypatch):
     monkeypatch.setattr(R, "_cached", lambda issue: None)
     monkeypatch.delenv("GLOFAS_OFFLINE", raising=False)
-    monkeypatch.setattr(R, "glofas_v4_gone", lambda: False)
+    monkeypatch.setattr(R, "glofas_v4_gone", lambda issue=None: False)
     old = (datetime.now(UTC) - timedelta(days=3)).date()
     monkeypatch.setattr(
         feeds, "download_glofas", lambda *a, **k: pytest.fail("submitted after the deadline")
@@ -1833,7 +1895,8 @@ def test_the_version_line_says_when_v5_was_served_for_the_v4_request(monkeypatch
     monkeypatch.setattr(R, "v4_archived_to", lambda: date(2026, 11, 8))
     line = R.glofas_version_status(ISSUE.date())
     assert "still served" not in line
-    assert "lists v4.0 forecasts to 08 Nov" in line and "19 Nov issue EWDS served v5.0" in line
+    assert "lists v4.0 forecasts to 08 Nov" in line
+    assert "19 Nov issue was not available as v4.0" in line
     monkeypatch.setattr(R, "v4_archived_to", lambda: None)
     assert "still lists v4.0" in R.glofas_version_status(ISSUE.date())
 
@@ -1863,13 +1926,15 @@ def ewds(monkeypatch, tmp_path):
     monkeypatch.setattr(R, "GLOFAS_CACHE", tmp_path / "v4")
     monkeypatch.setattr(R, "_NUDGE", {})
     monkeypatch.setattr(R, "_NOT_V4", {})
-    monkeypatch.setattr(R, "glofas_v4_gone", lambda: False)
+    monkeypatch.setattr(R, "glofas_v4_gone", lambda issue=None: False)
     monkeypatch.setattr(R, "on_grid", lambda da: da)
     monkeypatch.setattr(R, "v4_archived_to", lambda: state["v4_to"])  # the form's v4.0 dates
 
     def download(issue, path, nudge=0, deadline=None, **k):
         state["asked"] += 1
         state.setdefault("nudges", []).append(nudge)
+        if state.get("refuse"):
+            raise RuntimeError("EWDS request failed")
         glofas_zip(path, state["names"])
 
     monkeypatch.setattr(feeds, "download_glofas", download)
@@ -1927,6 +1992,18 @@ def test_v5_while_v4_is_behind_or_unknown_is_not_waited_for(ewds, quiet_feeds):
         assert ISSUE.date() in R._NOT_V4
 
 
+def test_a_refused_issue_is_waited_for_however_far_behind_v4_is(ewds, quiet_feeds):
+    # version_4_0_legacy, 15 Dec 2026: listed to 11 Dec, today's issue refused; the email waits
+    # to WAIT_UNTIL_UTC all the same (the user's call, 15 Dec 2026)
+    ewds["refuse"] = True
+    for to in (ISSUE.date() - timedelta(days=4), ISSUE.date() - timedelta(days=1), None):
+        ewds["v4_to"] = to
+        assert R.glofas_issue(ISSUE.date(), deadline=SOON) is None
+        assert ISSUE.date() not in R._NOT_V4 and kept() == []
+    day = R.evaluate_issue(ISSUE.date(), fake_inputs(), live=True, gl_deadline=SOON)
+    assert ewds["asked"] == 4 and "GloFAS" in daily.waiting_for(day)
+
+
 def test_the_last_listed_issue_is_read_from_the_constraints(monkeypatch):
     rows = [
         {
@@ -1936,6 +2013,12 @@ def test_the_last_listed_issue_is_read_from_the_constraints(monkeypatch):
             "day": ["1", "8", "31"],
         },
         {"system_version": ["version_5_0"], "year": ["2026"], "month": ["12"], "day": ["9"]},
+        {
+            "system_version": ["version_4_0_legacy"],
+            "year": ["2027"],
+            "month": ["01"],
+            "day": ["09", "10", "11"],
+        },
     ]
 
     class Resp:
@@ -1951,6 +2034,8 @@ def test_the_last_listed_issue_is_read_from_the_constraints(monkeypatch):
     assert feeds.glofas_last_issue("version_4_0") == date(2026, 12, 31)
     assert feeds.glofas_last_issue("version_5_0") == date(2026, 12, 9)
     assert feeds.glofas_last_issue("version_6_0") is None
+    both = (feeds.GLOFAS_VERSION, feeds.GLOFAS_V4_LEGACY)  # run.v4_archived_to
+    assert feeds.glofas_last_issue(both) == date(2027, 1, 11)
 
 
 def test_a_delivery_without_a_version_is_not_evaluated(ewds):
@@ -1979,7 +2064,14 @@ def test_a_partial_v4_delivery_is_not_kept(ewds):
 
 
 def test_the_version_is_read_from_the_file_names(tmp_path):
-    for names, want in ((V4_NAMES, {"4.0"}), (V5_NAMES, {"5.0"}), (["data_0.nc"], set())):
+    legacy = ["data_version-4.0-expver4_control.nc", "data_version-4.0-expver4_perturbed.nc"]
+    cases = (
+        (V4_NAMES, {"4.0"}),
+        (legacy, {"4.0"}),  # version_4_0_legacy, 15 Dec 2026
+        (V5_NAMES, {"5.0"}),
+        (["data_0.nc"], set()),
+    )
+    for names, want in cases:
         glofas_zip(tmp_path / "x.zip", names)
         assert feeds.glofas_file_versions(tmp_path / "x.zip") == want
 
