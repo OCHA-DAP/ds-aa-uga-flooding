@@ -22,9 +22,11 @@ One reader per operational source, each returning a small table for one issue da
                  daily steps, asked for as GLOFAS_VERSION (v4.0) by name: every GloFAS threshold
                  here was fitted on v4. Since EWDS's form of 10 Dec 2026, v5.0 is the operational
                  version and v4.0 a legacy one; glofas_versions() reads which versions the form
-                 still offers, so the day v4.0 goes the email says so. For an issue EWDS has
-                 not archived as v4.0, it serves the v5.0 forecast under the v4.0 name
-                 (checked 11 Dec 2026); the files' names say which (run.check_v4).
+                 still offers, so the day v4.0 goes the email says so. Since the form of
+                 14 Dec 2026 v4.0 has two names by issue date: version_4_0 to 8 Dec 2026 and
+                 version_4_0_legacy from 9 Dec (v4_version picks one). version_4_0 asked for
+                 a later issue serves the v5.0 forecast (11 Dec 2026); the files' names say
+                 which version they hold (run.check_v4).
                  The v5.0 forecast (GLOFAS_V5) is requested separately, for the restricted
                  page only: never read by a trigger.
 """
@@ -273,8 +275,11 @@ def gefs_c00_72h(issue: date, adm) -> pd.DataFrame | None:
 
 def glofas_versions() -> dict[str, str]:
     """The system versions the EWDS request form offers for the GloFAS forecast, each with its
-    group label: {"version_5_0": "Operational", "version_4_0": "Legacy versions"} on
-    10 Dec 2026. Empty if the form has no system_version field."""
+    label: its group's on the form of 10 Dec 2026 ({"version_5_0": "Operational",
+    "version_4_0": "Legacy versions"}), else its own on the form of 14 Dec 2026, which has no
+    groups ({"version_5_0": "Version 5.0", "version_4_0": "Version 4.0",
+    "version_4_0_legacy": "Version 4.0 legacy"}). Empty if the form has no system_version
+    field."""
     from src.datasources.glofas import _client
 
     form = (
@@ -284,11 +289,11 @@ def glofas_versions() -> dict[str, str]:
     )
     for w in form:
         if w.get("name") == "system_version":
-            return {
-                v: grp.get("label", "")
-                for grp in w.get("details", {}).get("groups", [])
-                for v in grp.get("values", [])
-            }
+            details = w.get("details", {})
+            if groups := details.get("groups"):
+                return {v: g.get("label", "") for g in groups for v in g.get("values", [])}
+            labels = details.get("labels", {})
+            return {v: labels.get(v, "") for v in details.get("values", [])}
     return {}
 
 
@@ -306,8 +311,19 @@ GLOFAS_LEAD_HOURS = list(range(24, 145, 24))  # Teso reads to 144 h, Elgon to 12
 # request ("operational", hydrological_model, the old variable name) fails with
 # MultiAdaptorNoDataError on that form, even for issues v4.0 has (checked 10 Dec 2026).
 GLOFAS_VERSION = "version_4_0"
+# The same v4.0 system for issues from 9 Dec 2026, when v5.0 became operational: the form of
+# 14 Dec 2026 splits v4.0 by issue date, version_4_0 to 8 Dec and version_4_0_legacy from 9 Dec
+# ("produced for 10 months"), one version per request. Its files are named
+# data_version-4.0-expver4_*.nc, and differ from the v5.0 files (11 Dec issue, checked 15 Dec).
+GLOFAS_V4_LEGACY = "version_4_0_legacy"
+GLOFAS_V4_LEGACY_FROM = date(2026, 12, 9)
 # Requested as well, for information only (monitoring/run.evaluate_v5): never read by a trigger.
 GLOFAS_V5 = "version_5_0"
+
+
+def v4_version(issue: date) -> str:
+    """The name EWDS gives GloFAS v4.0 for this issue (GLOFAS_VERSION or GLOFAS_V4_LEGACY)."""
+    return GLOFAS_V4_LEGACY if issue >= GLOFAS_V4_LEGACY_FROM else GLOFAS_VERSION
 
 
 GLOFAS_CONSTRAINTS = (
@@ -316,18 +332,20 @@ GLOFAS_CONSTRAINTS = (
 )
 
 
-def glofas_last_issue(version: str = GLOFAS_VERSION) -> date | None:
-    """The last issue the EWDS request form lists for `version` (public catalogue, no login):
-    each constraint entry allows every year x month x day it names. On 11 Dec 2026, 8 Dec for
-    version_4_0 and 9 Dec for version_5_0; the form lags what EWDS serves by a day or more.
-    None if no entry names the version."""
+def glofas_last_issue(version: str | tuple[str, ...] = GLOFAS_VERSION) -> date | None:
+    """The last issue the EWDS request form lists for `version`, or for any of several (public
+    catalogue, no login): each constraint entry allows every year x month x day it names. On
+    11 Dec 2026, 8 Dec for version_4_0 and 9 Dec for version_5_0; on 15 Dec, 11 Dec for
+    version_4_0_legacy. The form lags what EWDS serves by a day or more. None if no entry
+    names the version."""
     import requests
 
     r = requests.get(GLOFAS_CONSTRAINTS, timeout=60, headers={"User-Agent": "python-client"})
     r.raise_for_status()
+    names = {version} if isinstance(version, str) else set(version)
     last = None
     for e in r.json():
-        if version not in e.get("system_version", []):
+        if not names & set(e.get("system_version", [])):
             continue
         for y in e.get("year", []):
             for m in e.get("month", []):
@@ -342,24 +360,28 @@ def glofas_last_issue(version: str = GLOFAS_VERSION) -> date | None:
 
 def glofas_file_versions(path: Path) -> set[str]:
     """The GloFAS versions a delivered zip names: {"4.0"} for data_version-4.0_control.nc and
-    data_version-4.0_perturbed.nc (the form of 10 Dec 2026); empty if no name carries one."""
+    data_version-4.0_perturbed.nc (version_4_0, form of 10 Dec 2026) and for
+    data_version-4.0-expver4_control.nc (version_4_0_legacy, 15 Dec); empty if no name
+    carries one."""
     import re
 
+    pattern = r"_version-(\d+(?:\.\d+)+)[-_.]"
     with zipfile.ZipFile(path) as z:
-        return {m.group(1) for n in z.namelist() if (m := re.search(r"_version-([\d.]+)_", n))}
+        return {m.group(1) for n in z.namelist() if (m := re.search(pattern, n))}
 
 
 def glofas_request(
-    issue: date, nudge: int = 0, hours: list[int] | None = None, version: str = GLOFAS_VERSION
+    issue: date, nudge: int = 0, hours: list[int] | None = None, version: str | None = None
 ) -> dict:
     """`nudge` moves the east edge by 0.001 deg per retry: EWDS caches a partial issue (members
     still being published) and serves it back to identical requests for hours (Somalia,
     12 Oct 2026); a different area forces a fresh product. The grid is unchanged. The keys are
     the form of 10 Dec 2026: the 8 Dec issue asked this way is identical, value for value, to
-    the same issue asked on the old form the day before."""
+    the same issue asked on the old form the day before. `version` defaults to the v4.0 name
+    for the issue (v4_version)."""
     n, w, s, e = GLOFAS_AREA
     return {
-        "system_version": [version],
+        "system_version": [version or v4_version(issue)],
         "forcing": ["ecmwf_ifs"],
         "product_type": ["control_forecast", "ensemble_perturbed_forecasts"],
         "timespan": ["time_mean"],
@@ -380,7 +402,7 @@ def download_glofas(
     nudge: int = 0,
     deadline: datetime | None = None,
     poll: int = 60,
-    version: str = GLOFAS_VERSION,
+    version: str | None = None,
 ) -> Path:
     """One forecast issue to `out` (a zip of netCDFs). Submits, then polls EWDS until it delivers
     or `deadline` (UTC) passes; at the deadline the request is deleted, so it does not hold the

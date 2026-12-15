@@ -173,11 +173,11 @@ def main() -> None:
             backfill.fill_recent_gaps(season, inp)
         except Exception as err:  # noqa: BLE001 - the email is out; a gap stays a gap
             print(f"WARNING: earlier gaps not filled ({type(err).__name__}: {str(err)[:120]})")
-    if R.glofas_v4_gone():
+    if R.glofas_v4_gone(issue):
         # the email has gone out with the GloFAS triggers not evaluated; fail so the job's
         # failure mail reaches whoever must refit the GloFAS thresholds
         raise SystemExit(
-            f"EWDS no longer serves GloFAS {feeds.GLOFAS_VERSION}: Teso and the Elgon GloFAS "
+            f"EWDS no longer serves GloFAS {feeds.v4_version(issue)}: Teso and the Elgon GloFAS "
             "trigger were not evaluated. Refit their thresholds on a version EWDS serves."
         )
 

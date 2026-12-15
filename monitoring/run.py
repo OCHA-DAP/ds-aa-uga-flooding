@@ -167,29 +167,31 @@ def glofas_versions() -> dict[str, str] | None:
     return _VERSIONS
 
 
-def glofas_v4_gone() -> bool:
-    """True once the EWDS form, read successfully, no longer offers feeds.GLOFAS_VERSION (v4.0,
-    the version every GloFAS threshold here was fitted on). A failed check is not a change:
-    the request names the version, so it cannot return another one."""
+def glofas_v4_gone(issue: date | None = None) -> bool:
+    """True once the EWDS form, read successfully, no longer offers v4.0 (the version every
+    GloFAS threshold here was fitted on) under its name for `issue` (feeds.v4_version; today
+    by default). A failed check is not a change: the request names the version."""
     versions = glofas_versions()
-    return versions is not None and feeds.GLOFAS_VERSION not in versions
+    name = feeds.v4_version(issue or datetime.now(UTC).date())
+    return versions is not None and name not in versions
 
 
 def glofas_version_status(issue: date | None = None) -> str:
-    """One line for the email: what the version check found, and, on a day EWDS served another
-    version for the v4.0 request (`issue` in _NOT_V4), that, so the line matches the GloFAS rows."""
+    """One line for the email: what the version check found, and, on a day the issue was not
+    available as v4.0 (`issue` in _NOT_V4), that, so the line matches the GloFAS rows."""
     v4 = _label(feeds.GLOFAS_VERSION)
     versions = glofas_versions()
     if versions is None:
         return f"GloFAS forecasts requested as {v4}; the EWDS version list was NOT checked today"
-    if feeds.GLOFAS_VERSION not in versions:
+    if glofas_v4_gone(issue):
         return f"EWDS no longer serves GloFAS {v4}, the version of the GloFAS thresholds"
     if issue in _NOT_V4:
         to = v4_archived_to()
         listed = f"lists {v4} forecasts to {to:%d %b}" if to else f"still lists {v4}"
         return (
-            f"GloFAS forecasts requested as {v4}: the EWDS form {listed}, and for the "
-            f"{issue:%d %b} issue EWDS served v5.0, which the triggers do not read (checked today)"
+            f"GloFAS forecasts requested as {v4}: the EWDS form {listed}, and the "
+            f"{issue:%d %b} issue was not available as {v4}, the only version the triggers "
+            "read (checked today)"
         )
 
     def num(v: str) -> tuple[int, ...]:  # version_10_0 after version_4_0
@@ -207,33 +209,36 @@ class NotV4(RuntimeError):
     """What EWDS delivered for the v4.0 request is not shown to be v4.0 (run.check_v4)."""
 
 
-_NOT_V4: dict[date, str] = {}  # issues EWDS served as v5 under the v4.0 name, this process
+_NOT_V4: dict[date, str] = {}  # issues not available as v4.0 and not waited for, this process
 # v4.0 counts as being archived day by day when the form lists it to within this many days of
 # the issue (the form lags what EWDS serves); then a v5 delivery means "not yet", asked again
 V4_ARCHIVE_LAG = timedelta(days=2)
 
 
 def v4_archived_to() -> date | None:
-    """The last issue the EWDS form lists for v4.0 (feeds.glofas_last_issue); None if the
+    """The last issue the EWDS form lists for v4.0 under either of its names
+    (feeds.glofas_last_issue: version_4_0 to 8 Dec 2026, version_4_0_legacy after); None if the
     catalogue could not be read."""
     try:
-        return feeds.glofas_last_issue(feeds.GLOFAS_VERSION)
+        return feeds.glofas_last_issue((feeds.GLOFAS_VERSION, feeds.GLOFAS_V4_LEGACY))
     except Exception as err:  # noqa: BLE001 - treated as v4.0 behind: today is not waited for
         print(f"WARNING: v4.0 archive dates not read ({type(err).__name__}: {str(err)[:120]})")
         return None
 
 
 def check_v4(issue: date, path: Path) -> None:
-    """Raise NotV4 unless the zip EWDS delivered for the v4.0 request holds v4.0. For an issue
-    EWDS has not archived as v4.0 it serves the v5.0 forecast under the v4.0 name (9 and 10 Dec
-    2026), but the files say which: data_version-4.0_*.nc or data_version-5.0_*.nc on the form
-    of 10 Dec 2026. No version in the names is not shown to be v4.0.
+    """Raise NotV4 unless the zip EWDS delivered for the v4.0 request holds v4.0. Asked as
+    version_4_0 for an issue after 8 Dec 2026, EWDS served the v5.0 forecast (11 Dec 2026),
+    but the files say which: data_version-4.0_*.nc, data_version-4.0-expver4_*.nc
+    (version_4_0_legacy) or data_version-5.0_*.nc. No version in the names is not shown to be
+    v4.0.
 
     An issue served as another version: if the form lists v4.0 to within V4_ARCHIVE_LAG of the
     issue, v4.0 is being archived day by day and this issue may arrive later today, so it is
     asked for again (daily.py keeps waiting, each time with a new area, so EWDS cannot serve
-    the v5 product back). Otherwise v4.0 is behind (after 8 Dec 2026, from 10 Dec) and the issue
-    is remembered for the process: not asked for again today, and the email does not wait."""
+    the v5 product back). Otherwise v4.0 is behind and the issue is remembered for the process:
+    not asked for again today, and the email does not wait. A request EWDS refuses (an issue
+    not archived yet) is not this case: glofas_issue asks again on the next try."""
     found = feeds.glofas_file_versions(path)
     if found == {"4.0"}:
         return
@@ -269,8 +274,8 @@ def glofas_issue(issue: date, attempts: int = 1, deadline: datetime | None = Non
     deadline = deadline or glofas_deadline(issue)
     if datetime.now(UTC) >= deadline:
         raise TimeoutError(f"past the GloFAS deadline ({deadline:%d %b %H:%M} UTC)")
-    if glofas_v4_gone():  # replays too
-        raise RuntimeError(f"EWDS no longer serves GloFAS {feeds.GLOFAS_VERSION}")
+    if glofas_v4_gone(issue):  # replays too
+        raise RuntimeError(f"EWDS no longer serves GloFAS {feeds.v4_version(issue)}")
     if issue in _NOT_V4:
         raise NotV4(_NOT_V4[issue])
     path = GLOFAS_CACHE / f"glofas_fc_{issue:%Y-%m-%d}_{issue:%d}.zip"
@@ -285,6 +290,8 @@ def glofas_issue(issue: date, attempts: int = 1, deadline: datetime | None = Non
         except TimeoutError:
             raise  # reported as "GloFAS failed (TimeoutError)": no point asking again today
         except Exception as err:  # noqa: BLE001 - not published yet, or EWDS down: reported
+            # asked for again on the next try: daily.py waits for it to WAIT_UNTIL_UTC, even
+            # while version_4_0_legacy is archived days behind (the user's call, 15 Dec 2026)
             print(f"GloFAS {issue}: not available ({type(err).__name__}: {str(err)[:120]})")
             return None
         try:
@@ -494,7 +501,7 @@ def _glofas_part(issue, inp, live, ts, gl_deadline) -> list[pd.DataFrame]:
     parts = []
     t2_label = inp.cfg["t2"].get("short", "partner T2")
     gl_source = "GloFAS"
-    if live and glofas_v4_gone():  # nothing to request: the thresholds are v4
+    if live and glofas_v4_gone(issue):  # nothing to request: the thresholds are v4
         q, gl_source = None, "GloFAS version"
         gl_why = (
             f"EWDS no longer serves GloFAS {_label(feeds.GLOFAS_VERSION)}; the GloFAS "
