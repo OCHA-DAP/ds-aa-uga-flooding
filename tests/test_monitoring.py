@@ -1732,6 +1732,36 @@ def test_gaps_of_the_whole_season_newest_first_skipping_today_and_filled_days(mo
     assert all(t0 < dl <= datetime.now(UTC) + backfill.FILL_WAIT for _, dl in asked)
 
 
+def test_a_rain_only_fill_reads_only_chirps_and_asks_ewds_nothing(monkeypatch, blob):
+    from monitoring import backfill
+
+    def rain_gap(day):  # GloFAS and Karamoja's CHIRPS3-GEFS rain not evaluated
+        d = gap_day(day)
+        d.loc[d.zone.eq("karamoja"), "met"] = None
+        return d
+
+    days = ["2026-11-17", "2026-11-18", "2026-11-19"]
+    season = pd.concat([rain_gap(d) for d in days], ignore_index=True)
+    monkeypatch.setattr(R, "v4_archived_to", lambda: pytest.fail("EWDS dates read"))
+    asked = []
+
+    def later(issue, inp, live, gl_deadline=None, need=None):
+        asked.append((issue, need))
+        return evaluated(rain_gap(f"{issue:%Y-%m-%d}"))
+
+    monkeypatch.setattr(R, "evaluate_issue", later)
+    filled = backfill.fill_recent_gaps(season, INP, today=ISSUE.date(), only={"chirps"})
+    assert asked == [(date(2026, 11, 18), {"chirps"}), (date(2026, 11, 17), {"chirps"})]
+    assert filled == [date(2026, 11, 18), date(2026, 11, 17)]
+    held = blob[f"{R.BACKFILL}/season/2026.parquet"]
+    assert set(held.zone) == {"karamoja"}  # the rain only: no GloFAS stored before the email
+    # after the email: the rest, the rain already held not asked for again
+    asked.clear()
+    monkeypatch.setattr(R, "v4_archived_to", lambda: None)
+    backfill.fill_recent_gaps(season, INP, today=ISSUE.date())
+    assert asked and all("chirps" not in need for _, need in asked)
+
+
 def test_recent_gaps_never_raise_and_stop_when_out_of_time(monkeypatch, blob):
     from monitoring import backfill
 
@@ -1760,7 +1790,9 @@ def test_backfill_cli_fills_a_day_the_job_ran_with_gaps(monkeypatch, blob):
     assert blob[f"{R.OUT}/daily/2026-11-18.parquet"].equals(rec)  # the record as the job wrote it
 
 
-def test_daily_fills_earlier_gaps_after_the_email_never_in_a_dry_run(monkeypatch, daily_run):
+def test_daily_fills_rain_gaps_before_the_email_the_rest_after_never_in_a_dry_run(
+    monkeypatch, daily_run
+):
     from monitoring import backfill
 
     class Clock(datetime):  # the scheduled run: the issue day is today
@@ -1770,26 +1802,36 @@ def test_daily_fills_earlier_gaps_after_the_email_never_in_a_dry_run(monkeypatch
 
     monkeypatch.setattr(daily, "datetime", Clock)
     order = []
-    monkeypatch.setattr(R, "backfilled", lambda season, days: None)
-    monkeypatch.setattr(backfill, "fill_recent_gaps", lambda season, inp: order.append("fill"))
+    monkeypatch.setattr(R, "backfilled", lambda season, days=None: order.append("read") or None)
+
+    def fill(season, inp, only=None):
+        order.append(f"fill {sorted(only)}" if only else "fill")
+
+    monkeypatch.setattr(backfill, "fill_recent_gaps", fill)
     daily.main()  # dry run
-    assert order == []
+    assert order == ["read"]
+    order.clear()
     monkeypatch.setattr(notify, "check_config", lambda: (False, True))
     monkeypatch.setattr(daily, "keep_fuller", lambda day, blob: day)
     monkeypatch.setattr(R, "write", lambda day: None)
     monkeypatch.setattr(R, "append", lambda new, blob: None)
     monkeypatch.setattr(notify, "send", lambda d, s, **kw: order.append("send") or {"sent": False})
     daily.main()
-    assert order == ["send", "fill"]
+    # the rain is filled before the email reads the season's later readings
+    assert order == ["fill ['chirps']", "read", "send", "fill"]
     monkeypatch.setenv("MONITORING_DATE", "2026-11-18")  # a re-run of a past day
+    order.clear()
     daily.main()
-    assert order == ["send", "fill", "send"]
+    assert order == ["read", "send"]
 
-    def broken(season, inp):
+    def broken(season, inp, only=None):
         raise OSError("blob down")
 
     monkeypatch.setattr(backfill, "fill_recent_gaps", broken)
-    daily.main()  # the email is out; a failed fill is a warning
+    monkeypatch.setenv("MONITORING_DATE", "2026-11-19")
+    order.clear()
+    daily.main()  # a failed fill, before or after, is a warning: the email still goes
+    assert order == ["read", "send"]
 
 
 def test_glofas_issue_keeps_to_a_given_deadline(monkeypatch):
@@ -2224,7 +2266,7 @@ def test_v5_is_stored_after_the_email_and_never_fails_the_run(monkeypatch, daily
     for name in ("write", "append"):
         monkeypatch.setattr(R, name, lambda *a: None)
     monkeypatch.setattr(daily, "keep_fuller", lambda d, blob: d)
-    monkeypatch.setattr(daily.backfill, "fill_recent_gaps", lambda season, inp: None)
+    monkeypatch.setattr(daily.backfill, "fill_recent_gaps", lambda season, inp, only=None: None)
     order.clear()
     daily.main()
     assert order == ["email", "v5"]

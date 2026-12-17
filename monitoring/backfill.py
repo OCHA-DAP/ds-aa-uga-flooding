@@ -11,9 +11,9 @@ only the triggers the record has not evaluated are stored; every reading the job
 stays as it is. The email's chart and season table count them with the record (notify.with_later), so
 both cover the season since 1 October; the email does not say which readings were calculated later.
 
-The daily job fills its own gaps (fill_recent_gaps): after the day's email, it tries once per
-earlier issue day of the season that still has a trigger not evaluated, so the next day's chart
-has them. GloFAS is not asked for an issue later than the last one the EWDS form lists for v4.0:
+The daily job fills its own gaps (fill_recent_gaps): it tries once per earlier issue day of the
+season that still has a trigger not evaluated, the CHIRPS3-GEFS rain just before the day's email
+(so that email has it) and the rest after it (so the next day's chart has them). GloFAS is not asked for an issue later than the last one the EWDS form lists for v4.0:
 EWDS would serve v5 for it (run.check_v4), which is not used.
 
 One issue day per process: for a past issue the GloFAS wait runs from the process start
@@ -124,9 +124,13 @@ def fill_gaps(
     return rows
 
 
-def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> list[date]:
-    """For the daily job, after its email: one try per earlier issue day of the season whose
-    record (`season`) has a trigger not evaluated and not yet filled, newest first. GloFAS is
+def fill_recent_gaps(
+    season: pd.DataFrame, inp, today: date | None = None, only: set[str] | None = None
+) -> list[date]:
+    """For the daily job: one try per earlier issue day of the season whose record (`season`)
+    has a trigger not evaluated and not yet filled, newest first. With `only` (a subset of
+    run.PARTS), only the triggers those parts make: the job fills CHIRPS3-GEFS before its email
+    and everything left after it. GloFAS is
     asked for only up to the last issue the EWDS form lists for v4.0 (run.v4_archived_to; every
     day if the form cannot be read; version_4_0 to 8 Dec 2026, version_4_0_legacy after): a later
     issue would be refused or served as v5, a request wasted on the shared queue. Once a GloFAS fill uses its whole FILL_WAIT (EWDS
@@ -142,8 +146,9 @@ def fill_recent_gaps(season: pd.DataFrame, inp, today: date | None = None) -> li
     d = pd.Series(pd.to_datetime(season.loc[season.met.isna(), "issue_date"].unique()))
     d = d[d < pd.Timestamp(today)]
     days = sorted((t.date() for t in d), reverse=True)
-    done, skip = [], set()
-    v4_to = R.v4_archived_to() if days else None
+    done = []
+    skip = set() if only is None else set(R.PARTS) - set(only)
+    v4_to = R.v4_archived_to() if days and "glofas" not in skip else None
     if v4_to is not None and days[0] > v4_to:
         print(f"backfill: EWDS lists GloFAS v4.0 to {v4_to}; no GloFAS asked for after it")
     for issue in days:
