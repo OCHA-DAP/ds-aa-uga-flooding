@@ -132,6 +132,15 @@ def main() -> None:
         # the season up to this issue: a re-run of a past day ignores the days after it
         season = pd.concat([old[old.issue_date < pd.Timestamp(issue)], day])
     print(R.zone_summary(day).to_string(index=False))
+    # Earlier days' CHIRPS3-GEFS gaps before the email, so its season table and chart have them
+    # (CHC posted the 13 to 16 Dec 2026 files after that day's cutoff): one file per day.
+    # The other gaps are filled after the email: a GloFAS fill can hold the EWDS queue 20 min.
+    # Not in a dry run or a re-run of a past day, as below.
+    if not dry and not rerun:
+        try:
+            backfill.fill_recent_gaps(season, inp, only={"chirps"})
+        except Exception as err:  # noqa: BLE001 - the email must go; tried again after it
+            print(f"WARNING: earlier CHIRPS3-GEFS gaps not filled ({type(err).__name__})")
     try:
         # every reading calculated later this season: the season table and the chart both
         # cover the season from 1 October
@@ -166,8 +175,9 @@ def main() -> None:
     # from the record (run.V5_OUT), and nothing in it may fail the run.
     if not dry:
         store_v5(issue, inp)
-    # Earlier days' gaps, once the email is out, for the next day's chart. Not in a re-run of a
-    # past day: with queueing on, a long fill would hold up the next scheduled run.
+    # Earlier days' other gaps, once the email is out, for the next day's chart (the rain filled
+    # before the email is not asked for again). Not in a re-run of a past day: with queueing on,
+    # a long fill would hold up the next scheduled run.
     if not dry and not rerun:
         try:
             backfill.fill_recent_gaps(season, inp)
