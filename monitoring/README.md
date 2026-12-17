@@ -59,12 +59,15 @@ triggers it could not evaluate (one day per process; it refuses today or later, 
 evaluated in full). The readings the job made on the day are never replaced, and only the
 sources of the missing triggers are read again. The scheduled run does the second part itself
 (not in a dry run or a re-run of a past day): it gives each earlier issue day of the season with
-a trigger not evaluated one more try, newest first. The CHIRPS3-GEFS rain is tried just before
-the email, so that email's season table and chart have it (CHC posted the 13 to 16 Dec 2026
-files after that day's cutoff); everything else is tried after the email (GloFAS only up to the
-last issue the EWDS form lists for v4.0 under either name), so the next day's chart has it
-(most often GloFAS, when EWDS delivered the issue late or with members missing). Each GloFAS request waits 20 minutes at most; once one uses the whole wait, the run asks
-EWDS for no more. No day is started later than 7 hours after the job's start. The email's chart and season table both cover the season
+a trigger not evaluated one more try, newest first (GloFAS only up to the last issue the EWDS
+form lists for v4.0 under either name), just before the email, so that email's season table and
+chart have it (CHC posted the 13 to 16 Dec 2026 CHIRPS3-GEFS files after that day's cutoff).
+The CHIRPS3-GEFS rain of every day is tried first, then the other sources. This fill is capped at
+`PRE_EMAIL_FILL_MINUTES` (default 15): no day is started and no GloFAS request waits past the cap
+(a day's other sources have no deadline of their own, so the email can go a few minutes after
+it), and what the cap cut short is tried again after the email, so the next day's chart has it.
+Each GloFAS request waits 20 minutes at most, and at most to the cap before the email; once one
+uses the whole 20 minutes, the run asks EWDS for no more. No day is started later than 7 hours after the job's start. The email's chart and season table both cover the season
 from its start (`notify.season_start`: 1 October, or a later day for a given year; 16 November in
 2026; "Season so far: 16 November to <issue day>"): the record plus every reading
 calculated later, without saying which ones were (`notify.with_later`: days the job did not run, and the places it could not

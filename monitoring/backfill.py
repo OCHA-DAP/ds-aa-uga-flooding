@@ -11,9 +11,10 @@ only the triggers the record has not evaluated are stored; every reading the job
 stays as it is. The email's chart and season table count them with the record (notify.with_later), so
 both cover the season since 1 October; the email does not say which readings were calculated later.
 
-The daily job fills its own gaps (fill_recent_gaps): it tries once per earlier issue day of the
-season that still has a trigger not evaluated, the CHIRPS3-GEFS rain just before the day's email
-(so that email has it) and the rest after it (so the next day's chart has them). GloFAS is not asked for an issue later than the last one the EWDS form lists for v4.0:
+The daily job fills its own gaps (fill_recent_gaps): just before the day's email, for at most
+PRE_EMAIL_FILL_MINUTES (default 15), it tries once per earlier issue day of the season that still
+has a trigger not evaluated, so that email has them; if the cap cut it short, it tries what is
+left again after the email, so the next day's chart has it. GloFAS is not asked for an issue later than the last one the EWDS form lists for v4.0:
 EWDS would serve v5 for it (run.check_v4), which is not used.
 
 One issue day per process: for a past issue the GloFAS wait runs from the process start
@@ -125,18 +126,26 @@ def fill_gaps(
 
 
 def fill_recent_gaps(
-    season: pd.DataFrame, inp, today: date | None = None, only: set[str] | None = None
+    season: pd.DataFrame,
+    inp,
+    today: date | None = None,
+    until: datetime | None = None,
+    only: set[str] | None = None,
 ) -> list[date]:
-    """For the daily job: one try per earlier issue day of the season whose record (`season`)
-    has a trigger not evaluated and not yet filled, newest first. With `only` (a subset of
-    run.PARTS), only the triggers those parts make: the job fills CHIRPS3-GEFS before its email
-    and everything left after it. GloFAS is
+    """For the daily job, before its email: one try per earlier issue day of the season whose
+    record (`season`) has a trigger not evaluated and not yet filled, newest first; with `only`
+    (a subset of run.PARTS), only the triggers those parts make. No day is started, and no
+    GloFAS request waits, past `until` (the daily job's cap) or JOB_BUDGET; a day's other
+    sources have no deadline of their own. The job tries what is left again after its email.
+    GloFAS is
     asked for only up to the last issue the EWDS form lists for v4.0 (run.v4_archived_to; every
     day if the form cannot be read; version_4_0 to 8 Dec 2026, version_4_0_legacy after): a later
     issue would be refused or served as v5, a request wasted on the shared queue. Once a GloFAS fill uses its whole FILL_WAIT (EWDS
     stalled), no more GloFAS this run. Never raises; returns the days it filled."""
     today = today or datetime.now(UTC).date()
     stop = R._STARTED + JOB_BUDGET
+    if until is not None:
+        stop = min(stop, until)
     try:
         blob = f"{R.BACKFILL}/season/{today.year}.parquet"
         held = stratus.load_parquet_from_blob(blob, stage="dev") if R.blob_exists(blob) else None
@@ -153,7 +162,7 @@ def fill_recent_gaps(
         print(f"backfill: EWDS lists GloFAS v4.0 to {v4_to}; no GloFAS asked for after it")
     for issue in days:
         if datetime.now(UTC) >= stop:
-            print(f"backfill: out of time; {issue} and earlier left for the next run")
+            print(f"backfill: out of time; {issue} and earlier left for later")
             break
         record = season[season.issue_date == pd.Timestamp(issue)]
         filled = set()

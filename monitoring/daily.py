@@ -11,12 +11,13 @@ Environment:
   MONITORING_DATE   issue day (YYYY-MM-DD); default today (UTC)
   WAIT_UNTIL_UTC    HH:MM, default 15:45
   GLOFAS_V5_WAIT_MINUTES   default 20
+  PRE_EMAIL_FILL_MINUTES   default 15: how long the fill of earlier days may hold the email
   DRY_RUN, TEST_EMAIL, LISTMONK_LIST_ID, LISTMONK_TEST_LIST_ID   see monitoring/notify.py
 
-After the email (the scheduled run only: not a dry run or a re-run of a past day), earlier
-issue days of the season with a trigger not
-evaluated get one more try each (monitoring/backfill.py), stored apart from the record for the
-next day's chart.
+Before the email (the scheduled run only: not a dry run or a re-run of a past day), earlier
+issue days of the season with a trigger not evaluated get one more try each
+(monitoring/backfill.py), stored apart from the record, so the email has them; for at most
+PRE_EMAIL_FILL_MINUTES, and what that cuts short is tried again after the email.
 
 A live send (TEST_EMAIL=false, DRY_RUN=false) is recorded in private/monitoring/sent/{issue}.json on the
 dev blob (under private/) and not repeated for that issue.
@@ -30,7 +31,7 @@ import json
 import os
 import sys
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import ocha_stratus as stratus
@@ -55,6 +56,12 @@ def past(cutoff: str) -> bool:
     h, m = map(int, cutoff.split(":"))
     now = datetime.now(UTC)
     return (now.hour, now.minute) >= (h, m)
+
+
+def pre_email_fill() -> timedelta:
+    """How long the fill of earlier days may hold the email: PRE_EMAIL_FILL_MINUTES, default 15.
+    Read at the start of the run, so a bad value fails it before hours of waiting."""
+    return timedelta(minutes=float(os.getenv("PRE_EMAIL_FILL_MINUTES", "15")))
 
 
 def keep_fuller(day: pd.DataFrame, blob: str) -> pd.DataFrame:
@@ -103,6 +110,7 @@ def main() -> None:
         print(f"{issue}: outside the October-December window, nothing to do")
         return
     dry, test = notify.check_config()  # fail now, not after hours of waiting
+    fill_cap = pre_email_fill()
     sent_blob = f"{R.OUT}/sent/{issue:%Y-%m-%d}.json"
     if not dry and not test and R.blob_exists(sent_blob):
         print(f"already sent for {issue}; not evaluating or sending again")
@@ -132,15 +140,22 @@ def main() -> None:
         # the season up to this issue: a re-run of a past day ignores the days after it
         season = pd.concat([old[old.issue_date < pd.Timestamp(issue)], day])
     print(R.zone_summary(day).to_string(index=False))
-    # Earlier days' CHIRPS3-GEFS gaps before the email, so its season table and chart have them
-    # (CHC posted the 13 to 16 Dec 2026 files after that day's cutoff): one file per day.
-    # The other gaps are filled after the email: a GloFAS fill can hold the EWDS queue 20 min.
-    # Not in a dry run or a re-run of a past day, as below.
+    # Earlier days' gaps before the email, so its season table and chart have them (CHC posted
+    # the 13 to 16 Dec 2026 CHIRPS3-GEFS files after that day's cutoff), for at most
+    # PRE_EMAIL_FILL_MINUTES: a GloFAS fill alone can hold the EWDS queue 20 min. Not in a dry
+    # run or a re-run of a past day: with queueing on, a long fill would hold up the next run.
+    capped = False
     if not dry and not rerun:
+        until = datetime.now(UTC) + fill_cap
         try:
-            backfill.fill_recent_gaps(season, inp, only={"chirps"})
+            # the rain of every day first (one CHC file a day), so a slow GloFAS request cannot
+            # leave an older day's rain for after the email; then the rest within the cap
+            backfill.fill_recent_gaps(season, inp, until=until, only={"chirps"})
+            backfill.fill_recent_gaps(season, inp, until=until)
+            capped = datetime.now(UTC) >= until
         except Exception as err:  # noqa: BLE001 - the email must go; tried again after it
-            print(f"WARNING: earlier CHIRPS3-GEFS gaps not filled ({type(err).__name__})")
+            print(f"WARNING: earlier gaps not filled ({type(err).__name__}: {str(err)[:120]})")
+            capped = True
     try:
         # every reading calculated later this season: the season table and the chart both
         # cover the season from 1 October
@@ -175,10 +190,9 @@ def main() -> None:
     # from the record (run.V5_OUT), and nothing in it may fail the run.
     if not dry:
         store_v5(issue, inp)
-    # Earlier days' other gaps, once the email is out, for the next day's chart (the rain filled
-    # before the email is not asked for again). Not in a re-run of a past day: with queueing on,
-    # a long fill would hold up the next scheduled run.
-    if not dry and not rerun:
+    # What the capped fill before the email did not reach, once the email is out, for the next
+    # day's chart (what it filled is not asked for again).
+    if capped:
         try:
             backfill.fill_recent_gaps(season, inp)
         except Exception as err:  # noqa: BLE001 - the email is out; a gap stays a gap

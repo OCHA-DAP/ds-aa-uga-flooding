@@ -1732,16 +1732,60 @@ def test_gaps_of_the_whole_season_newest_first_skipping_today_and_filled_days(mo
     assert all(t0 < dl <= datetime.now(UTC) + backfill.FILL_WAIT for _, dl in asked)
 
 
-def test_a_rain_only_fill_reads_only_chirps_and_asks_ewds_nothing(monkeypatch, blob):
+def test_the_fill_before_the_email_starts_no_day_past_its_cap(monkeypatch, blob):
     from monitoring import backfill
 
-    def rain_gap(day):  # GloFAS and Karamoja's CHIRPS3-GEFS rain not evaluated
+    days = ["2026-11-17", "2026-11-18", "2026-11-19"]
+    season = pd.concat([gap_day(d) for d in days], ignore_index=True)
+    asked = []
+
+    def later(issue, inp, live, gl_deadline=None, need=None):
+        asked.append((issue, gl_deadline))
+        return evaluated(gap_day(f"{issue:%Y-%m-%d}"))
+
+    monkeypatch.setattr(R, "evaluate_issue", later)
+    past = datetime.now(UTC) - timedelta(seconds=1)
+    assert backfill.fill_recent_gaps(season, INP, today=ISSUE.date(), until=past) == []
+    assert asked == []
+    soon = datetime.now(UTC) + timedelta(minutes=5)  # under FILL_WAIT: GloFAS waits to the cap
+    filled = backfill.fill_recent_gaps(season, INP, today=ISSUE.date(), until=soon)
+    assert filled == [date(2026, 11, 18), date(2026, 11, 17)]
+    assert all(dl == soon for _, dl in asked)  # gap_day's gaps are GloFAS: Teso, Elgon T2
+
+
+def test_the_fill_stops_starting_days_once_its_cap_passes(monkeypatch, blob):
+    from monitoring import backfill
+
+    days = ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"]
+    season = pd.concat([gap_day(d) for d in days], ignore_index=True)
+    until = datetime.now(UTC) + timedelta(minutes=15)
+    asked = []
+
+    def later(issue, inp, live, gl_deadline=None, need=None):
+        asked.append(issue)
+        if issue == date(2026, 11, 17):  # this day's GloFAS request ran to the cap
+            monkeypatch.setattr(backfill, "datetime", Late)
+        return evaluated(gap_day(f"{issue:%Y-%m-%d}"))
+
+    class Late(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return until + timedelta(seconds=1)
+
+    monkeypatch.setattr(R, "evaluate_issue", later)
+    backfill.fill_recent_gaps(season, INP, today=ISSUE.date(), until=until)
+    assert asked == [date(2026, 11, 18), date(2026, 11, 17)]  # 16 Nov left for after the email
+
+
+def test_the_rain_of_every_day_is_filled_before_any_glofas(monkeypatch, blob):
+    from monitoring import backfill
+
+    def rain_gap(day):  # GloFAS and Karamoja's rain not evaluated
         d = gap_day(day)
         d.loc[d.zone.eq("karamoja"), "met"] = None
         return d
 
-    days = ["2026-11-17", "2026-11-18", "2026-11-19"]
-    season = pd.concat([rain_gap(d) for d in days], ignore_index=True)
+    season = pd.concat([rain_gap(d) for d in ("2026-11-17", "2026-11-18")], ignore_index=True)
     monkeypatch.setattr(R, "v4_archived_to", lambda: pytest.fail("EWDS dates read"))
     asked = []
 
@@ -1750,13 +1794,10 @@ def test_a_rain_only_fill_reads_only_chirps_and_asks_ewds_nothing(monkeypatch, b
         return evaluated(rain_gap(f"{issue:%Y-%m-%d}"))
 
     monkeypatch.setattr(R, "evaluate_issue", later)
-    filled = backfill.fill_recent_gaps(season, INP, today=ISSUE.date(), only={"chirps"})
+    backfill.fill_recent_gaps(season, INP, today=ISSUE.date(), only={"chirps"})
     assert asked == [(date(2026, 11, 18), {"chirps"}), (date(2026, 11, 17), {"chirps"})]
-    assert filled == [date(2026, 11, 18), date(2026, 11, 17)]
-    held = blob[f"{R.BACKFILL}/season/2026.parquet"]
-    assert set(held.zone) == {"karamoja"}  # the rain only: no GloFAS stored before the email
-    # after the email: the rest, the rain already held not asked for again
-    asked.clear()
+    assert set(blob[f"{R.BACKFILL}/season/2026.parquet"].zone) == {"karamoja"}
+    asked.clear()  # then the rest: the rain already held is not asked for again
     monkeypatch.setattr(R, "v4_archived_to", lambda: None)
     backfill.fill_recent_gaps(season, INP, today=ISSUE.date())
     assert asked and all("chirps" not in need for _, need in asked)
@@ -1790,12 +1831,10 @@ def test_backfill_cli_fills_a_day_the_job_ran_with_gaps(monkeypatch, blob):
     assert blob[f"{R.OUT}/daily/2026-11-18.parquet"].equals(rec)  # the record as the job wrote it
 
 
-def test_daily_fills_rain_gaps_before_the_email_the_rest_after_never_in_a_dry_run(
-    monkeypatch, daily_run
-):
+def test_daily_fills_earlier_gaps_before_the_email_never_in_a_dry_run(monkeypatch, daily_run):
     from monitoring import backfill
 
-    class Clock(datetime):  # the scheduled run: the issue day is today
+    class Clock(datetime):  # the scheduled run: the issue day is today; time stands still
         @classmethod
         def now(cls, tz=None):
             return datetime(2026, 11, 19, 12, tzinfo=UTC)
@@ -1804,34 +1843,49 @@ def test_daily_fills_rain_gaps_before_the_email_the_rest_after_never_in_a_dry_ru
     order = []
     monkeypatch.setattr(R, "backfilled", lambda season, days=None: order.append("read") or None)
 
-    def fill(season, inp, only=None):
-        order.append(f"fill {sorted(only)}" if only else "fill")
+    def fill(season, inp, until=None, only=None):
+        what = f"fill {sorted(only)}" if only else "fill"
+        order.append(f"{what} to {until:%H:%M}" if until else what)
 
     monkeypatch.setattr(backfill, "fill_recent_gaps", fill)
     daily.main()  # dry run
     assert order == ["read"]
-    order.clear()
     monkeypatch.setattr(notify, "check_config", lambda: (False, True))
     monkeypatch.setattr(daily, "keep_fuller", lambda day, blob: day)
     monkeypatch.setattr(R, "write", lambda day: None)
     monkeypatch.setattr(R, "append", lambda new, blob: None)
     monkeypatch.setattr(notify, "send", lambda d, s, **kw: order.append("send") or {"sent": False})
+    order.clear()
     daily.main()
-    # the rain is filled before the email reads the season's later readings
-    assert order == ["fill ['chirps']", "read", "send", "fill"]
+    # filled before the email reads the season's later readings, capped at 15 min; within the
+    # cap, nothing is asked for again after the email
+    assert order == ["fill ['chirps'] to 12:15", "fill to 12:15", "read", "send"]
+    monkeypatch.setenv("PRE_EMAIL_FILL_MINUTES", "0")  # the cap reached: the rest after the email
+    order.clear()
+    daily.main()
+    assert order == ["fill ['chirps'] to 12:00", "fill to 12:00", "read", "send", "fill"]
+    monkeypatch.delenv("PRE_EMAIL_FILL_MINUTES")
     monkeypatch.setenv("MONITORING_DATE", "2026-11-18")  # a re-run of a past day
     order.clear()
     daily.main()
     assert order == ["read", "send"]
 
-    def broken(season, inp, only=None):
+    def broken(season, inp, until=None, only=None):
+        order.append("broken")
         raise OSError("blob down")
 
     monkeypatch.setattr(backfill, "fill_recent_gaps", broken)
     monkeypatch.setenv("MONITORING_DATE", "2026-11-19")
     order.clear()
-    daily.main()  # a failed fill, before or after, is a warning: the email still goes
-    assert order == ["read", "send"]
+    daily.main()  # a failed fill is a warning: the email still goes, and the fill is tried after
+    assert order == ["broken", "read", "send", "broken"]
+
+
+def test_a_bad_fill_cap_fails_the_run_before_any_wait(monkeypatch, daily_run):
+    monkeypatch.setenv("PRE_EMAIL_FILL_MINUTES", "soon")
+    monkeypatch.setattr(R, "evaluate_issue", lambda *a, **k: pytest.fail("evaluated"))
+    with pytest.raises(ValueError):
+        daily.main()
 
 
 def test_glofas_issue_keeps_to_a_given_deadline(monkeypatch):
@@ -2266,7 +2320,9 @@ def test_v5_is_stored_after_the_email_and_never_fails_the_run(monkeypatch, daily
     for name in ("write", "append"):
         monkeypatch.setattr(R, name, lambda *a: None)
     monkeypatch.setattr(daily, "keep_fuller", lambda d, blob: d)
-    monkeypatch.setattr(daily.backfill, "fill_recent_gaps", lambda season, inp, only=None: None)
+    monkeypatch.setattr(
+        daily.backfill, "fill_recent_gaps", lambda season, inp, until=None, only=None: None
+    )
     order.clear()
     daily.main()
     assert order == ["email", "v5"]
